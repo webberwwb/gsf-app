@@ -10,6 +10,18 @@
         >
           <div class="variant-qty-info">
             <span class="variant-qty-name">{{ row.name }}</span>
+            <button
+              v-if="row.description"
+              type="button"
+              class="info-trigger variant-info-trigger"
+              :aria-label="`查看规格说明：${row.name}`"
+              aria-haspopup="dialog"
+              @click.stop="variantInfo = row"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" class="info-icon" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </button>
             <span v-if="row.priceLabel" class="chip-extra">{{ row.priceLabel }}</span>
             <span v-if="row.feeLabel" class="chip-extra">{{ row.feeLabel }}</span>
             <span v-if="row.stockLabel" class="chip-extra" :class="{ 'stock-out': row.stockLimit === 0 }">{{ row.stockLabel }}</span>
@@ -94,6 +106,24 @@
       </div>
     </div>
 
+    <Teleport to="body">
+      <Modal
+        :show="variantInfo !== null"
+        type="info"
+        title="规格说明"
+        message=""
+        :icon="false"
+        confirm-text="知道了"
+        @confirm="variantInfo = null"
+        @close="variantInfo = null"
+      >
+        <template v-if="variantInfo">
+          <p class="variant-info-name">{{ variantInfo.name }}说明</p>
+          <p class="variant-info-text">{{ variantInfo.description }}</p>
+        </template>
+      </Modal>
+    </Teleport>
+
     <Modal
       :show="showSubstituteInfo"
       type="info"
@@ -142,6 +172,7 @@ export default {
   emits: ['update:variantId', 'update:acceptSubstitute', 'change-variant-qty', 'change-cutting-part'],
   data() {
     return {
+      variantInfo: null,
       showSubstituteInfo: false,
       substituteInfoMessage: SUBSTITUTE_INFO_MESSAGE
     }
@@ -169,7 +200,10 @@ export default {
       const rows = []
       for (const v of this.variants || []) {
         const priceLabel = this.variantPriceLabel(v)
-        const stock = this.variantStockFields(v)
+        const stock = {
+          ...this.variantStockFields(v),
+          description: (v.description || '').trim()
+        }
         if (this.offersCutting) {
           rows.push({
             key: `${v.id}-cut`,
@@ -428,6 +462,40 @@ export default {
   text-overflow: ellipsis;
 }
 
+.variant-info-trigger {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin-left: -0.5rem;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.variant-info-trigger .info-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--md-on-surface-variant);
+  opacity: 1;
+}
+
+.variant-info-trigger:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+.variant-info-name,
+.variant-info-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.variant-info-name {
+  font-weight: 600;
+  margin-bottom: 0.75rem;
+}
 
 .variant-qty-control {
   display: inline-flex;

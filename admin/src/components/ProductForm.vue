@@ -351,6 +351,15 @@
               />
               <button type="button" @click="removeVariant(index)" class="remove-range-btn">×</button>
             </div>
+            <label class="form-group">
+              <span class="form-label">规格说明（可选）</span>
+              <textarea
+                v-model="variant.description"
+                rows="2"
+                placeholder="名称保持简短，详细内容填在这里；填写后用户可点击信息图标查看"
+                class="form-input"
+              ></textarea>
+            </label>
             <div
               v-if="formData.pricing_type === 'per_item' && !formData.variants_share_price && (formData.pricing_data.quantity_breaks || []).length"
               class="variant-breaks"
@@ -822,6 +831,7 @@ export default {
           variants: (this.product.variants || []).map(v => ({
             id: v.id,
             name: v.name,
+            description: v.description || '',
             price_delta: v.price_delta || 0,
             price: v.price != null ? v.price : null,
             sale_price: v.sale_price != null ? v.sale_price : null,
@@ -1016,6 +1026,7 @@ export default {
         .map(b => ({ min_qty: parseInt(b.min_qty, 10), price: null }))
       this.formData.variants.push({
         name: '',
+        description: '',
         price_delta: 0,
         price: null,
         sale_price: null,
@@ -1142,6 +1153,7 @@ export default {
             const row = {
               id: v.id,
               name: v.name.trim(),
+              description: (v.description || '').trim() || null,
               sort_order: i,
               is_active: v.is_active !== false,
               price_delta: share ? (parseFloat(v.price_delta) || 0) : (absolute != null ? absolute - basePrice : 0)

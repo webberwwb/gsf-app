@@ -41,6 +41,7 @@ class ProductVariantSchema(Schema):
     """Schema for a product variant (spec) option"""
     id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
     name = fields.String(required=True, validate=validate.Length(min=1, max=255))
+    description = fields.String(allow_none=True)
     price_delta = fields.Float(missing=0)
     price = fields.Float(allow_none=True, validate=validate.Range(min=0))
     sale_price = fields.Float(allow_none=True, validate=validate.Range(min=0))

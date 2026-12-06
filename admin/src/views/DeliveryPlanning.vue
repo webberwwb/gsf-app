@@ -137,6 +137,7 @@
               </button>
               <p class="photo-status">
                 <template v-if="uploadingId === order.id">正在保存照片…</template>
+                <template v-else-if="uploadFailedId === order.id">照片没传上，仍可确认送达</template>
                 <template v-else>送达照片 · 点击查看</template>
               </p>
               <button
@@ -167,6 +168,7 @@
               >
                 {{ savingId === order.id && savingAction === 'delivered' ? '提交中...' : '确认送达' }}
               </button>
+              <p v-if="uploadFailedId === order.id && !photoUrl(order)" class="photo-status photo-status-warn">照片没传上，仍可确认送达</p>
               <button
                 v-if="canEdit"
                 class="cash-btn"
@@ -204,7 +206,11 @@
               <button type="button" class="photo-preview" @click="viewingPhoto = photoUrl(order)">
                 <img :src="photoUrl(order)" alt="送达照片" />
               </button>
-              <p class="photo-status">送达照片 · 点击查看</p>
+              <p class="photo-status">
+                <template v-if="uploadingId === order.id">正在保存照片…</template>
+                <template v-else-if="uploadFailedId === order.id">照片没传上，仍可确认送达</template>
+                <template v-else>送达照片 · 点击查看</template>
+              </p>
               <button
                 v-if="canTakePhoto"
                 type="button"
@@ -229,6 +235,7 @@
               >
                 {{ savingId === order.id && savingAction === 'delivered' ? '提交中...' : '确认送达' }}
               </button>
+              <p v-if="uploadFailedId === order.id && !photoUrl(order)" class="photo-status photo-status-warn">照片没传上，仍可确认送达</p>
               <button
                 v-if="canEdit"
                 class="cash-btn"
@@ -279,6 +286,7 @@ import { nearestNeighborOrders, routeSeqLabel, sortSelfDeliveryOrders } from '..
 import { depotFromConfig, distanceKm, fetchShippingConfig } from '../utils/shipping'
 import DeliveryPlanMap from '../components/DeliveryPlanMap.vue'
 import { printSelfDeliveryLabels } from '../utils/printDeliveryLabels'
+import { compressDeliveryPhoto, httpPhotoUrl } from '../utils/deliveryPhoto'
 import { useModal } from '../composables/useModal'
 import PageLoading from '../components/PageLoading.vue'
 import ImageLightbox from '../components/ImageLightbox.vue'
@@ -304,6 +312,7 @@ export default {
       photoByOrder: {},
       viewingPhoto: '',
       uploadingId: null,
+      uploadFailedId: null,
       deletingId: null,
       activeLane: 'unassigned',
       printingLabels: false,
@@ -441,10 +450,15 @@ export default {
     },
     rememberPhoto(orderId, url) {
       this.photoByOrder = { ...this.photoByOrder, [orderId]: url }
+      const saved = httpPhotoUrl(url)
+      if (!saved) return
       for (const key of ['unassigned', 'self', 'third_party']) {
         const row = (this.plan[key] || []).find((item) => item.id === orderId)
-        if (row) row.delivery_photo_url = url
+        if (row) row.delivery_photo_url = saved
       }
+    },
+    savedPhotoUrl(order) {
+      return httpPhotoUrl(this.photoByOrder[order.id]) || httpPhotoUrl(order.delivery_photo_url)
     },
     forgetPhoto(orderId) {
       const next = { ...this.photoByOrder }
@@ -575,15 +589,19 @@ export default {
       const file = event.target.files?.[0]
       event.target.value = ''
       if (!file) return
+      const previous = this.savedPhotoUrl(order)
       const localUrl = URL.createObjectURL(file)
-      this.rememberPhoto(order.id, localUrl)
+      this.photoByOrder = { ...this.photoByOrder, [order.id]: localUrl }
       this.uploadingId = order.id
-      const formData = new FormData()
-      formData.append('image', file)
-      formData.append('folder', 'deliveries')
+      this.uploadFailedId = this.uploadFailedId === order.id ? null : this.uploadFailedId
       try {
+        const uploadFile = await compressDeliveryPhoto(file)
+        const formData = new FormData()
+        formData.append('image', uploadFile, uploadFile.name || 'delivery.jpg')
+        formData.append('folder', 'deliveries')
         const res = await apiClient.post('/admin/upload-image', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 120000
         })
         const url = res.data.url
         URL.revokeObjectURL(localUrl)
@@ -593,14 +611,17 @@ export default {
         } catch {
           await apiClient.put(`/admin/fulfillment/orders/${order.id}/photo`, { photo_url: url })
         }
+        if (this.uploadFailedId === order.id) this.uploadFailedId = null
       } catch (e) {
-        if (this.photoByOrder[order.id] === localUrl) {
-          URL.revokeObjectURL(localUrl)
+        URL.revokeObjectURL(localUrl)
+        if (previous) this.rememberPhoto(order.id, previous)
+        else {
           const next = { ...this.photoByOrder }
           delete next[order.id]
           this.photoByOrder = next
         }
-        await this.showError(e.response?.data?.error || '照片上传失败，请重拍')
+        this.uploadFailedId = order.id
+        console.error('delivery photo upload failed', e)
       } finally {
         if (this.uploadingId === order.id) this.uploadingId = null
       }
@@ -619,8 +640,7 @@ export default {
       }
     },
     async markDelivered(order) {
-      const raw = this.photoByOrder[order.id] || order.delivery_photo_url
-      const photo = raw && !String(raw).startsWith('blob:') ? raw : (order.delivery_photo_url || null)
+      const photo = this.savedPhotoUrl(order) || null
       const ok = await this.confirm('确认该订单已送达？', { type: 'warning' })
       if (!ok) return
       this.savingId = order.id
@@ -954,12 +974,23 @@ export default {
   cursor: pointer;
 }
 .photo-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
 }
 .photo-btn input {
-  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.photo-status-warn {
+  grid-column: 1 / -1;
+  color: #C62828;
 }
 .photo-review {
   margin-top: 0.5rem;

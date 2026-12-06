@@ -1,5 +1,15 @@
 # Agent notes
 
+## Cloud Run deployments
+
+Normal deployments must route 100% of traffic to `LATEST`, not a named revision.
+Cloud Run preserves pinned traffic across deployments, so a successful build and
+revision creation do not prove that new code is serving requests. Run
+`scripts/ensure-latest-traffic.sh SERVICE REGION PROJECT` with bash after each
+service deployment; it restores `LATEST` and verifies the actual serving revision.
+If traffic is temporarily pinned during incident recovery, restore `LATEST` once
+the recovery is complete. Do not leave production pinned after a normal deploy.
+
 ## PWA constraints (iOS home screen)
 
 Both frontends run as installed iOS home-screen web apps. Full background and

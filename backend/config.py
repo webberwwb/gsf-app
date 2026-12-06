@@ -107,6 +107,11 @@ class Config:
     STRIPE_DASHBOARD_BASE = os.environ.get('STRIPE_DASHBOARD_BASE', 'https://dashboard.stripe.com/test')
     STRIPE_SETUP_PAYMENT_METHOD_CONFIG = os.environ.get('STRIPE_SETUP_PAYMENT_METHOD_CONFIG', '')
 
+    # DeepSeek (OpenAI-compatible). Admin order agent only.
+    DEEPSEEK_API_KEY = os.environ.get('DEEPSEEK_API_KEY', '')
+    DEEPSEEK_MODEL = os.environ.get('DEEPSEEK_MODEL', 'deepseek-flash')
+    DEEPSEEK_BASE_URL = os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')
+
 
 class TestConfig(Config):
     """In-memory SQLite for automated tests — never prod MySQL."""

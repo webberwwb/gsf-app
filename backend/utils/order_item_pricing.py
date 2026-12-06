@@ -1460,6 +1460,8 @@ def sync_product_variants(product, variants_data):
         if vid and vid in existing:
             v = existing[vid]
             v.name = name
+            if 'description' in row:
+                v.description = (row['description'] or '').strip() or None
             v.price_delta = price_delta
             v.price = price
             v.sale_price = sale_price
@@ -1471,6 +1473,7 @@ def sync_product_variants(product, variants_data):
             v = ProductVariant(
                 product_id=product.id,
                 name=name,
+                description=(row.get('description') or '').strip() or None,
                 price_delta=price_delta,
                 price=price,
                 sale_price=sale_price,

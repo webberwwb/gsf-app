@@ -141,8 +141,10 @@ def test_new_recipe_is_public_and_delete_hides_it(app, db_session):
 
     share = client.get(f'/share/recipes/{recipe_id}')
     assert share.status_code == 200
-    assert '红烧番茄' in share.get_data(as_text=True)
-    assert IMAGE in share.get_data(as_text=True)
+    body = share.get_data(as_text=True)
+    assert '红烧番茄' in body
+    assert 'https://storage.googleapis.com/gsf-app-catalog-images/recipes/test-photo.jpg' in body
+    assert IMAGE not in body
 
     deleted = client.delete(f'/api/recipes/{recipe_id}', headers=headers)
     assert deleted.status_code == 200

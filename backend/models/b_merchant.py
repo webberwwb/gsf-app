@@ -113,7 +113,7 @@ class BDeliveryLine(BaseModel):
 
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='SET NULL'), nullable=True, index=True)
     product_name = db.Column(db.String(255), nullable=False)
-    quantity = db.Column(Numeric(10, 2), nullable=False)
+    quantity = db.Column(Numeric(10, 2), nullable=True)
     unit = db.Column(db.String(32), nullable=False, default='pc')
     unit_price = db.Column(Numeric(10, 2), nullable=False, default=0)
     amount = db.Column(Numeric(10, 2), nullable=False, default=0)

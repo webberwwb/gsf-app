@@ -71,6 +71,78 @@
             </div>
           </div>
 
+          <div v-if="originalOrders.length" class="order-view-tabs" role="tablist">
+            <button
+              type="button"
+              class="order-view-tab"
+              role="tab"
+              :aria-selected="detailTab === 'current'"
+              :class="{ active: detailTab === 'current' }"
+              @click="detailTab = 'current'">
+              当前订单（合并后）
+            </button>
+            <button
+              type="button"
+              class="order-view-tab"
+              role="tab"
+              :aria-selected="detailTab === 'original'"
+              :class="{ active: detailTab === 'original' }"
+              @click="detailTab = 'original'">
+              原始订单
+              <span
+                v-if="originalDeliveryMismatch || originalPaymentMismatch || originalAddressMismatch"
+                class="tab-dot"
+                aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div v-if="originalOrders.length && detailTab === 'original'" class="order-info-section original-orders-section">
+            <div v-if="originalDeliveryMismatch || originalPaymentMismatch || originalAddressMismatch" class="original-mismatch" role="status">
+              <p v-if="originalDeliveryMismatch">
+                配送方式不一致。当前订单：{{ fulfillmentLabel(order.delivery_method, order.pickup_location) }}
+              </p>
+              <p v-if="originalAddressMismatch">
+                配送地址不一致。当前订单：{{ currentAddressText }}
+              </p>
+              <p v-if="originalPaymentMismatch">
+                付款方式不一致。当前订单：{{ paymentLabel(order.payment_method) }}
+              </p>
+            </div>
+            <article v-for="src in originalOrders" :key="src.order_id" class="original-order-card">
+              <div class="original-order-head">
+                <strong class="original-order-number">{{ src.order_number }}</strong>
+                <span v-if="src.order_id === order.id" class="original-kept">合并前的本单</span>
+                <span v-else class="original-merged">已并入本单</span>
+              </div>
+              <div class="original-chips">
+                <span class="original-chip" :class="{ 'original-chip--warn': originalPaymentMismatch }">
+                  付款 {{ paymentLabel(src.payment_method) }}
+                </span>
+                <span class="original-chip" :class="{ 'original-chip--warn': originalDeliveryMismatch }">
+                  {{ fulfillmentLabel(src.delivery_method, src.pickup_location) }}
+                </span>
+                <span v-if="src.delivery_method === 'delivery' && Number(src.shipping_fee)" class="original-chip">
+                  运费 ${{ Number(src.shipping_fee).toFixed(2) }}
+                </span>
+              </div>
+              <div
+                v-if="src.delivery_method === 'delivery'"
+                class="original-address"
+                :class="{ 'original-address--warn': originalAddressMismatch }">
+                <AddressDetails v-if="src.address" :address="src.address" compact />
+                <span v-else class="original-missing">未填配送地址</span>
+              </div>
+              <div v-if="src.notes" class="original-notes">
+                <span class="detail-label">备注</span>
+                <p>{{ src.notes }}</p>
+              </div>
+              <ul v-if="src.items?.length" class="original-lines">
+                <li v-for="(line, idx) in src.items" :key="idx">{{ formatAuditLine(line) }}</li>
+              </ul>
+            </article>
+          </div>
+
+          <div v-show="!originalOrders.length || detailTab === 'current'" class="current-order-pane">
           <!-- Order Status & Payment Section -->
           <div class="order-info-section">
             <div class="section-header">
@@ -149,7 +221,7 @@
               <div v-if="order.stripe_last_error" class="stripe-error">{{ order.stripe_last_error }}</div>
               <div class="stripe-actions">
                 <button
-                  v-if="order.payment_status !== 'paid'"
+                  v-if="order.payment_status !== 'paid' && hasCardOnFile"
                   type="button"
                   class="stripe-charge-btn"
                   :disabled="chargingStripe"
@@ -714,19 +786,8 @@
               </div>
 
               <div v-if="auditTrail.merged_from_orders?.length" class="audit-block">
-                <div class="audit-block-title">合并来源订单</div>
-                <div v-for="src in auditTrail.merged_from_orders" :key="src.id" class="audit-source-order">
-                  <div class="audit-source-head">
-                    <span class="audit-source-number">{{ src.order_number }}</span>
-                    <span class="audit-source-meta">#{{ src.id }}</span>
-                    <span v-if="src.merged_at" class="audit-source-meta">{{ formatAuditTime(src.merged_at) }}</span>
-                  </div>
-                  <ul v-if="src.items?.length" class="audit-line-list">
-                    <li v-for="(line, idx) in src.items" :key="idx">
-                      {{ formatAuditLine(line) }}
-                    </li>
-                  </ul>
-                </div>
+                <div class="audit-block-title">合并来源</div>
+                <p class="audit-muted">配送、付款、地址和备注见上方「原始订单」。</p>
               </div>
 
               <div v-if="auditTrail.events?.length" class="audit-block">
@@ -779,9 +840,10 @@
             </template>
           </div>
 
+          </div>
         </div>
       </div>
-      <div class="modal-footer">
+      <div v-show="!originalOrders.length || detailTab === 'current'" class="modal-footer">
         <div v-if="updateError" class="error-message footer-update-error">{{ updateError }}</div>
         <div class="footer-actions">
           <button 
@@ -919,6 +981,7 @@ export default {
       savingAdjustment: false,
       formBaseline: null,
       shippingConfig: null,
+      detailTab: 'current',
       auditTrail: null,
       auditLoading: false,
       auditError: null,
@@ -941,6 +1004,30 @@ export default {
     previewDeliveryMethod() {
       return this.localDeliveryMethod || this.order?.delivery_method || 'pickup'
     },
+    originalOrders() {
+      return this.auditTrail?.original_orders || []
+    },
+    originalDeliveryMismatch() {
+      return this.fulfillmentValues('delivery_method').size > 1
+    },
+    originalPaymentMismatch() {
+      return this.fulfillmentValues('payment_method').size > 1
+    },
+    originalAddressMismatch() {
+      const keys = new Set()
+      const add = (method, addressId, address) => {
+        if (method !== 'delivery') return
+        const key = addressId || this.addressFingerprint(address)
+        if (key) keys.add(String(key))
+      }
+      this.originalOrders.forEach((row) => add(row.delivery_method, row.address_id, row.address))
+      if (this.order) add(this.order.delivery_method, this.order.address_id, this.order.address)
+      return keys.size > 1
+    },
+    currentAddressText() {
+      if (this.order?.delivery_method !== 'delivery') return '自取，无配送地址'
+      return this.formatShortAddress(this.order.address) || '未填地址'
+    },
     previewAddress() {
       if (this.localAddressId) {
         return this.userAddresses.find((addr) => addr.id === this.localAddressId) || this.order?.address || null
@@ -954,13 +1041,26 @@ export default {
              this.newAddress.city?.trim() && 
              this.newAddress.postal_code?.trim()
     },
+    hasCardOnFile() {
+      return Boolean(
+        this.order?.has_card_on_file
+        || this.order?.stripe_payment_method_id
+        || this.order?.stripe_card_last4
+      )
+    },
     showStripePanel() {
       if (!this.order || this.order.status === 'cancelled') return false
+      const hasChargeRecord = Boolean(
+        this.order.stripe_charge_status
+        || this.order.payment_transaction_id
+        || this.order.stripe_last_error
+        || this.order.stripe_amount_charged != null
+      )
+      if (!this.hasCardOnFile) return hasChargeRecord
       if (this.order.payment_status !== 'paid') return true
       return this.order.payment_method === 'card'
         || this.localPaymentMethod === 'card'
-        || Boolean(this.order.stripe_payment_method_id)
-        || Boolean(this.order.stripe_charge_status)
+        || hasChargeRecord
     },
     stripeChargeButtonLabel() {
       const method = this.localPaymentMethod || this.order?.payment_method
@@ -1113,9 +1213,8 @@ export default {
     localDeliveryMethod(newVal, oldVal) {
       if (this.isInitializingOrder) return
       
-      // When switching to delivery, force card and load addresses
-      if (newVal === 'delivery') {
-        this.localPaymentMethod = 'card'
+      if (newVal === 'delivery' && oldVal !== 'delivery') {
+        this.localPaymentMethod = this.order?.has_card_on_file ? 'card' : 'etransfer'
         if (this.order?.user_id && this.userAddresses.length === 0) {
           this.loadUserAddresses()
         }
@@ -1278,6 +1377,9 @@ export default {
         return
       }
       
+      if (this.order.id !== this.lastOrderId) {
+        this.detailTab = 'current'
+      }
       // Set lastOrderId even if items aren't available yet (so watcher can detect updates)
       this.lastOrderId = this.order.id
       
@@ -1411,6 +1513,7 @@ export default {
       this.localAdjustmentNotes = ''
       this.savingAdjustment = false
       this.formBaseline = null
+      this.detailTab = 'current'
       this.auditTrail = null
       this.auditLoading = false
       this.auditError = null
@@ -1428,6 +1531,36 @@ export default {
       } finally {
         this.auditLoading = false
       }
+    },
+    fulfillmentValues(field) {
+      const values = new Set(this.originalOrders.map((row) => row[field] || ''))
+      if (this.order) values.add(this.order[field] || '')
+      values.delete('')
+      return values
+    },
+    paymentLabel(method) {
+      const map = { cash: '现金', etransfer: '电子转账', card: '信用卡' }
+      return map[method] || method || '未选'
+    },
+    addressFingerprint(address) {
+      if (!address) return ''
+      return [address.address_line1, address.address_line2, address.city, address.postal_code]
+        .filter(Boolean)
+        .join('|')
+    },
+    formatShortAddress(address) {
+      if (!address) return ''
+      return [address.address_line1, address.address_line2, address.city, address.postal_code]
+        .filter(Boolean)
+        .join(', ')
+    },
+    fulfillmentLabel(method, pickupLocation) {
+      if (method === 'delivery') return '配送'
+      if (method === 'pickup') {
+        const place = pickupLocation === 'markham' ? 'Markham' : (pickupLocation || '')
+        return place ? `自取 · ${place}` : '自取'
+      }
+      return method || '未选'
     },
     formatAuditEventType(type) {
       const map = {
@@ -3078,6 +3211,46 @@ export default {
   overflow: visible;
 }
 
+.order-view-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px 0 8px;
+}
+
+.order-view-tab {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: var(--surface-card);
+  color: rgba(0, 0, 0, 0.75);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.order-view-tab.active {
+  background: var(--md-primary);
+  color: var(--text-on-brand);
+  border-color: transparent;
+}
+
+.tab-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: #E53935;
+  vertical-align: middle;
+}
+
+.order-view-tab.active .tab-dot {
+  background: #fff;
+}
+
 .order-info-section,
 .order-items-section {
   background: var(--surface-card);
@@ -3143,6 +3316,115 @@ export default {
 .audit-callout--info {
   background: rgba(33, 150, 243, 0.08);
   border: 1px solid rgba(33, 150, 243, 0.2);
+  color: rgba(0, 0, 0, 0.75);
+}
+
+.original-mismatch {
+  background: #FFF8E1;
+  border: 2px solid #F0A800;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.original-mismatch p {
+  margin: 0 0 4px;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+.original-mismatch p:last-child {
+  margin-bottom: 0;
+}
+
+.original-order-card {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.original-order-card:last-child {
+  margin-bottom: 0;
+}
+
+.original-order-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.original-order-number {
+  font-size: 0.8125rem;
+  word-break: break-all;
+}
+
+.original-kept,
+.original-merged {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.original-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.original-chip {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(240, 168, 0, 0.12);
+}
+
+.original-chip--warn {
+  background: #FFEBEE;
+  color: #C62828;
+  font-weight: 700;
+}
+
+.original-address,
+.original-notes {
+  font-size: 0.875rem;
+  line-height: 1.4;
+  margin-bottom: 6px;
+}
+
+.original-address--warn {
+  padding: 8px;
+  border-radius: 8px;
+  background: #FFEBEE;
+  border: 1px solid #E57373;
+}
+
+.original-notes p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detail-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.5);
+}
+
+.original-missing {
+  color: #C62828;
+  font-size: 0.875rem;
+}
+
+.original-lines {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.8125rem;
   color: rgba(0, 0, 0, 0.75);
 }
 

@@ -2603,6 +2603,9 @@ export default {
   color: var(--md-on-surface-variant);
   margin-bottom: var(--md-spacing-md);
   line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
 }
 
 .deal-dates {

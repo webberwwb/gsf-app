@@ -9,6 +9,7 @@ class ProductVariant(BaseModel):
 
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='CASCADE'), nullable=False, index=True)
     name = db.Column(db.String(255), nullable=False)
+    description = db.Column(db.Text, nullable=True)
     price_delta = db.Column(Numeric(10, 2), default=0, nullable=False)
     price = db.Column(Numeric(10, 2), nullable=True)  # absolute unit price when product.variants_share_price is False
     sale_price = db.Column(Numeric(10, 2), nullable=True)  # paid unit price when product is on sale and not sharing
@@ -23,6 +24,7 @@ class ProductVariant(BaseModel):
         data.update({
             'product_id': self.product_id,
             'name': self.name,
+            'description': self.description,
             'price_delta': float(self.price_delta) if self.price_delta is not None else 0.0,
             'price': float(self.price) if self.price is not None else None,
             'sale_price': float(self.sale_price) if self.sale_price is not None else None,

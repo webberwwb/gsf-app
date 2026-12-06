@@ -178,19 +178,24 @@
         <router-view />
       </div>
       <FulfillmentClockBar v-if="showClockBar" @collapsed-change="clockBarCollapsed = $event" />
+      <button v-if="showAgent && !agentOpen" type="button" class="agent-launcher" aria-label="订单助手" @click="agentOpen = true">
+        <img src="/logos/gsf-icon.png" alt="" />
+      </button>
+      <AdminAgentPanel v-if="showAgent && agentOpen" @close="agentOpen = false" />
     </main>
   </div>
 </template>
 
 <script>
-import { getCurrentUser, clearAuth, isFulfillmentOnly } from '../utils/auth'
+import { getCurrentUser, clearAuth, isFulfillmentOnly, canUseAgent, checkAuth } from '../utils/auth'
 import { useModal } from '../composables/useModal'
 import { usePageHeader } from '../stores/pageHeader'
 import FulfillmentClockBar from '../components/FulfillmentClockBar.vue'
+import AdminAgentPanel from '../components/AdminAgentPanel.vue'
 
 export default {
   name: 'Dashboard',
-  components: { FulfillmentClockBar },
+  components: { FulfillmentClockBar, AdminAgentPanel },
   setup() {
     const { confirm } = useModal()
     const { state: pageHeaderState } = usePageHeader()
@@ -202,6 +207,7 @@ export default {
       sidebarOpen: false,
       version: '加载中...',
       clockBarCollapsed: false,
+      agentOpen: false,
       openGroups: {
         deals: false,
         delivery: false,
@@ -223,6 +229,9 @@ export default {
     },
     showAdminNav() {
       return !isFulfillmentOnly(this.user)
+    },
+    showAgent() {
+      return this.showAdminNav && canUseAgent(this.user)
     },
     showClockBar() {
       return isFulfillmentOnly(this.user) && this.$route.name !== 'DeliveryPlanning'
@@ -276,7 +285,8 @@ export default {
       return 'A'
     }
   },
-  mounted() {
+  async mounted() {
+    await checkAuth()
     this.loadUser()
     this.loadVersion()
     this.expandGroupFor(this.$route.path)
@@ -407,6 +417,45 @@ export default {
 </script>
 
 <style scoped>
+.agent-launcher {
+  position: fixed;
+  right: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  z-index: 40;
+  width: 68px;
+  height: 68px;
+  padding: 6px;
+  border: 2px solid var(--md-primary);
+  border-radius: 50%;
+  background: var(--surface-card);
+  overflow: hidden;
+  box-shadow:
+    0 1px 2px rgba(48, 44, 41, 0.14),
+    0 8px 18px rgba(48, 44, 41, 0.22);
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.agent-launcher:hover {
+  box-shadow:
+    0 2px 4px rgba(48, 44, 41, 0.16),
+    0 14px 28px rgba(48, 44, 41, 0.28);
+  transform: translateY(-4px);
+}
+.agent-launcher img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+@media (max-width: 640px) {
+  .agent-launcher {
+    width: calc(68px * 0.8);
+    height: calc(68px * 0.8);
+    padding: calc(6px * 0.8);
+    right: calc(24px * 0.8);
+    bottom: calc(24px * 0.8 + env(safe-area-inset-bottom));
+  }
+}
 .admin-layout {
   display: flex;
   width: 100%;

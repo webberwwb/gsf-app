@@ -605,6 +605,60 @@ def test_admin_can_override_driver_delivery_fee(app):
     assert earnings['deliveries'][0]['fee_overridden'] is True
 
 
+def test_admin_status_change_credits_driver_fee_without_photo(app):
+    staff = _fulfillment()
+    admin = _admin()
+    order = _order(
+        _user('+10000000121', 'StatusFee'),
+        _deal('preparing'),
+        _product(),
+        delivery=True,
+        status=OrderStatus.OUT_FOR_DELIVERY.value,
+        city='Markham',
+    )
+    fulfillment_service.assign_delivery(order, DeliveryHandler.SELF.value, staff)
+    db.session.commit()
+
+    res = app.test_client().put(
+        f'/api/admin/orders/{order.id}/status',
+        json={'status': 'completed'},
+        headers=_headers(admin),
+    )
+    assert res.status_code == 200
+    db.session.refresh(order)
+    assert order.delivery_fee_earned == Decimal('6.00')
+    assert order.delivered_at is not None
+    assert order.delivery_photo_url is None
+
+    earnings = fulfillment_service.earnings_for_user(staff.id)
+    assert earnings['totals']['delivery'] == 6.0
+
+
+def test_mark_delivered_ignores_local_photo_url_and_still_pays(app):
+    staff = _fulfillment()
+    order = _order(
+        _user('+10000000122', 'BlobPhoto'),
+        _deal('preparing'),
+        _product(),
+        delivery=True,
+        status=OrderStatus.OUT_FOR_DELIVERY.value,
+        city='Toronto',
+    )
+    fulfillment_service.assign_delivery(order, DeliveryHandler.SELF.value, staff)
+    db.session.commit()
+
+    res = app.test_client().post(
+        f'/api/admin/fulfillment/orders/{order.id}/mark-delivered',
+        json={'photo_url': 'blob:https://admin.grainstoryfarm.ca/local-preview'},
+        headers=_headers(staff),
+    )
+    assert res.status_code == 200
+    db.session.refresh(order)
+    assert order.delivery_photo_url is None
+    assert order.delivery_fee_earned == Decimal('7.00')
+    assert order.status == OrderStatus.COMPLETED.value
+
+
 def test_biweekly_billing_next_pay_date(app):
     sep9 = fulfillment_service.biweekly_billing(date(2026, 9, 9))
     assert sep9['cycle'] == 'biweekly'
@@ -624,6 +678,46 @@ def test_biweekly_billing_next_pay_date(app):
     assert before_anchor['next_pay_date'] == '2026-08-28'
     assert before_anchor['period_start'] == '2026-08-15'
     assert before_anchor['period_end'] == '2026-08-28'
+
+
+def test_carried_driver_fee_moves_to_later_deal(app):
+    staff = _fulfillment()
+    invoiced = _deal('completed')
+    invoiced.title = '11月19'
+    later = _deal('preparing')
+    later.title = '12月3'
+    order = _order(
+        _user('+10000000123', 'CarryFee'),
+        invoiced,
+        _product(),
+        delivery=True,
+        status=OrderStatus.COMPLETED.value,
+        city='Markham',
+    )
+    fulfillment_service.assign_delivery(order, DeliveryHandler.SELF.value, staff)
+    order.delivery_fee_earned = Decimal('0.00')
+    order.driver_fee_carry_deal_id = later.id
+    order.driver_fee_carry_amount = Decimal('6.00')
+    order.driver_fee_carry_note = '补 11.19 波子，18 Rouge Valley Drive West。该次已结账，账单未含这 $6'
+    db.session.commit()
+
+    earnings = fulfillment_service.earnings_for_user(staff.id)
+    by_deal = {row['group_deal_id']: row for row in earnings['cycles']}
+    source = by_deal[invoiced.id]
+    assert source['totals']['delivery'] == 0.0
+    assert source['deliveries'][0]['fee'] == 0.0
+    assert source['deliveries'][0]['is_carry'] is False
+    assert '已结账单' in source['deliveries'][0]['fee_note']
+
+    makeup = by_deal[later.id]
+    assert makeup['totals']['delivery'] == 6.0
+    assert makeup['totals']['delivery_count'] == 0
+    assert makeup['totals']['outstanding'] == 6.0
+    assert makeup['deliveries'][0]['is_carry'] is True
+    assert makeup['deliveries'][0]['fee'] == 6.0
+    assert makeup['deliveries'][0]['recipient_name'] == '收件人'
+    assert makeup['deliveries'][0]['fee_note'].startswith('补')
+    assert earnings['totals']['delivery'] == 6.0
 
 
 def test_earnings_cycles_group_by_group_deal(app):

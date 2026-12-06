@@ -173,7 +173,7 @@
             <span class="cycle-toggle-side">
               <span class="cycle-earn">${{ rateDisplay(cycle.totals?.delivery) }}</span>
               <span class="cycle-toggle-meta">
-                <span>{{ cycle.deliveries.length }} 单</span>
+                <span>{{ deliveryStopCount(cycle) }} 单</span>
                 <span class="cycle-chevron" :class="{ open: deliveryOpen(cycle) }" aria-hidden="true"></span>
               </span>
             </span>
@@ -186,11 +186,14 @@
             :class="{ 'is-editing': isAdmin && editingFeeId === row.order_id }"
           >
             <div class="delivery-head">
-              <strong>{{ row.recipient_name || '客户' }}</strong>
+              <strong>
+                <span v-if="row.is_carry" class="carry-badge">补</span>
+                {{ row.recipient_name || '客户' }}
+              </strong>
               <span v-if="Number(row.cash_collected) > 0" class="delivery-cash">代收 ${{ rateDisplay(row.cash_collected) }}</span>
             </div>
             <div class="fee-cell">
-              <template v-if="isAdmin && editingFeeId === row.order_id">
+              <template v-if="isAdmin && !row.is_carry && editingFeeId === row.order_id">
                 <input
                   v-model="editingFeeAmount"
                   type="number"
@@ -204,7 +207,7 @@
               <template v-else>
                 <span class="fee-readout">${{ Number(row.fee).toFixed(2) }}</span>
                 <button
-                  v-if="isAdmin"
+                  v-if="isAdmin && !row.is_carry"
                   type="button"
                   class="session-icon-btn"
                   :title="row.fee_overridden ? `已更正，系统建议 $${rateDisplay(row.suggested_fee)}` : '更正配送费'"
@@ -218,6 +221,7 @@
               </template>
             </div>
             <div class="delivery-address">{{ row.address || '无地址' }}</div>
+            <div v-if="row.fee_note" class="muted">{{ row.fee_note }}</div>
           </div>
           </div>
         </section>
@@ -294,7 +298,7 @@
             @click="toggleLog('settlement', cycle)"
           >
             <span>{{ logOpen('settlement', cycle) ? '收起明细' : '展开明细' }}</span>
-            <span class="muted">{{ (cycle.sessions || []).length }} 次配货 · {{ (cycle.deliveries || []).length }} 单配送</span>
+            <span class="muted">{{ (cycle.sessions || []).length }} 次配货 · {{ deliveryStopCount(cycle) }} 单配送</span>
             <span class="cycle-chevron" :class="{ open: logOpen('settlement', cycle) }" aria-hidden="true"></span>
           </button>
           <div v-show="logOpen('settlement', cycle)" class="cycle-detail">
@@ -312,11 +316,15 @@
             <div v-if="!(cycle.deliveries || []).length" class="empty-inline">这个团购没有配送订单</div>
             <div v-for="row in cycle.deliveries" :key="`delivery-${row.order_id}`" class="row-card delivery-row">
               <div class="delivery-head">
-                <strong>{{ row.recipient_name || '客户' }}</strong>
+                <strong>
+                  <span v-if="row.is_carry" class="carry-badge">补</span>
+                  {{ row.recipient_name || '客户' }}
+                </strong>
                 <span class="delivery-earn">${{ Number(row.fee || 0).toFixed(2) }}</span>
                 <span v-if="Number(row.cash_collected) > 0" class="delivery-cash">代收 ${{ rateDisplay(row.cash_collected) }}</span>
               </div>
               <div class="delivery-address">{{ row.address || '无地址' }}</div>
+              <div v-if="row.fee_note" class="muted">{{ row.fee_note }}</div>
             </div>
           </div>
         </section>
@@ -409,6 +417,9 @@ export default {
         ...this.expandedLogs,
         [key]: !this.expandedLogs[key]
       }
+    },
+    deliveryStopCount(cycle) {
+      return (cycle.deliveries || []).filter((row) => !row.is_carry).length
     },
     deliveryOpen(cycle) {
       if (this.logOpen('delivery', cycle)) return true
@@ -1033,6 +1044,16 @@ export default {
   align-items: baseline;
   gap: 0.35rem;
   min-width: 0;
+}
+.carry-badge {
+  display: inline-block;
+  margin-right: 0.25rem;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  background: #FFF3E0;
+  color: #E65100;
+  font-size: 12px;
+  font-weight: 700;
 }
 .delivery-head strong {
   flex: 1 1 auto;

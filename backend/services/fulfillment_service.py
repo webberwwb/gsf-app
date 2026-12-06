@@ -184,7 +184,57 @@ def _settlement_deals(sessions, deliveries):
     return deals
 
 
-def build_earnings_cycles(sessions, deliveries, payouts, today=None, rate_pair=None, settled_at_by_deal=None):
+def fee_carries_for(orders):
+    """Driver fees removed from an already-invoiced order and owed on a later deal."""
+    carries = []
+    for order in orders:
+        deal_id = getattr(order, 'driver_fee_carry_deal_id', None)
+        raw_amount = getattr(order, 'driver_fee_carry_amount', None)
+        if deal_id is None or raw_amount is None:
+            continue
+        amount = Decimal(str(raw_amount))
+        if amount == 0:
+            continue
+        carries.append({
+            'order': order,
+            'group_deal_id': deal_id,
+            'amount': amount,
+            'note': (getattr(order, 'driver_fee_carry_note', None) or '').strip(),
+        })
+    return carries
+
+
+def _carry_fee_line(carry, deal):
+    order = carry['order']
+    address = order.address
+    recipient = None
+    if address and address.recipient_name:
+        recipient = address.recipient_name
+    elif order.user and order.user.nickname:
+        recipient = order.user.nickname
+    return {
+        'order_id': f'carry-{order.id}',
+        'source_order_id': order.id,
+        'order_number': order.order_number,
+        'is_carry': True,
+        'group_deal_id': carry['group_deal_id'],
+        'group_deal_title': deal.title if deal else None,
+        'recipient_name': recipient,
+        'address': _full_address(address),
+        'city': address.city if address else None,
+        'delivered_at': None,
+        'payment_method': None,
+        'payment_label': None,
+        'paid_amount': 0.0,
+        'fee': float(carry['amount']),
+        'suggested_fee': float(carry['amount']),
+        'fee_overridden': False,
+        'fee_note': carry['note'] or None,
+        'cash_collected': 0.0,
+    }
+
+
+def build_earnings_cycles(sessions, deliveries, payouts, today=None, rate_pair=None, settled_at_by_deal=None, fee_carries=None):
     """One settlement per group deal. Payouts are not tied to a deal.
 
     Cash collected on delivery is remitted in full and is not deducted from
@@ -192,7 +242,15 @@ def build_earnings_cycles(sessions, deliveries, payouts, today=None, rate_pair=N
     """
     del payouts
     today = today or est_now().date()
+    fee_carries = fee_carries or []
     deals = _settlement_deals(sessions, deliveries)
+    known_ids = {deal.id for deal in deals}
+    extra_ids = {carry['group_deal_id'] for carry in fee_carries if carry['group_deal_id'] not in known_ids}
+    if extra_ids:
+        deals.extend(GroupDeal.query.filter(
+            GroupDeal.id.in_(extra_ids),
+            GroupDeal.deleted_at.is_(None),
+        ).all())
     by_id = {deal.id: deal for deal in deals}
     by_day = {}
     for deal in deals:
@@ -249,6 +307,11 @@ def build_earnings_cycles(sessions, deliveries, payouts, today=None, rate_pair=N
         row['cash_collected'] += cash
         row['delivery_count'] += 1
         row['deliveries'].append(_driver_fee_line(order, fee, cash_collected=cash, rate_pair=rate_pair))
+    for carry in fee_carries:
+        deal = by_id.get(carry['group_deal_id'])
+        row = bucket_for(deal)
+        row['delivery'] += carry['amount']
+        row['deliveries'].append(_carry_fee_line(carry, deal))
 
     settled_at_by_deal = settled_at_by_deal or {}
     cycles = []
@@ -621,6 +684,11 @@ def earnings_for_user(user_id, date_from=None, date_to=None):
     ).all()
     payouts = payouts_q.order_by(FulfillmentPayout.paid_at.desc()).all()
     deliveries = deliveries_q.order_by(Order.delivered_at.desc(), Order.id.desc()).all()
+    if any(order.delivery_fee_earned is None for order in deliveries):
+        for order in deliveries:
+            if order.delivery_fee_earned is None:
+                credit_self_delivery_fee(order)
+        db.session.commit()
     profile = get_or_create_profile(user_id)
     rate_pair = profile_region_fees(profile)
 
@@ -638,6 +706,9 @@ def earnings_for_user(user_id, date_from=None, date_to=None):
         cash_collected_total += cash
         deal = order.group_deal
         delivery_lines.append(_driver_fee_line(order, fee, deal, cash, rate_pair=rate_pair))
+    fee_carries = fee_carries_for(deliveries)
+    for carry in fee_carries:
+        delivery_total += carry['amount']
 
     paid_total = Decimal('0')
     for payout in payouts:
@@ -652,6 +723,7 @@ def earnings_for_user(user_id, date_from=None, date_to=None):
     }
     cycles = build_earnings_cycles(
         sessions, deliveries, payouts, rate_pair=rate_pair, settled_at_by_deal=settled_at_by_deal,
+        fee_carries=fee_carries,
     )
     settled_paid = sum((Decimal(str(cycle['totals']['paid'])) for cycle in cycles), Decimal('0'))
     paid_total = (paid_total + settled_paid).quantize(Decimal('0.01'))
@@ -803,6 +875,11 @@ def assign_delivery(order, handler, actor, third_party_note=None):
             _compact_self_route(order)
         else:
             order.delivery_route_seq = None
+    if (
+        handler == DeliveryHandler.SELF.value
+        and order.status in (OrderStatus.DELIVERED.value, OrderStatus.COMPLETED.value)
+    ):
+        credit_self_delivery_fee(order, actor)
     return order
 
 
@@ -841,20 +918,42 @@ def clear_delivery_photo(order):
     return order
 
 
+def credit_self_delivery_fee(order, actor=None):
+    """Record the driver's fee for a self-delivery that has been delivered.
+
+    Admin status changes count the same as 标记送达. An existing amount is kept,
+    including a manual correction. Orders with no driver are left unchanged.
+    """
+    if order.delivery_method != DeliveryMethod.DELIVERY.value:
+        return order
+    if (order.delivery_handler or DeliveryHandler.UNASSIGNED.value) != DeliveryHandler.SELF.value:
+        return order
+    if not order.delivery_assignee_id:
+        if actor is None:
+            return order
+        try:
+            order.delivery_assignee_id = self_delivery_driver(actor).id
+        except ValueError:
+            return order
+    if order.delivered_at is None:
+        order.delivered_at = est_now()
+    if order.delivery_fee_earned is not None:
+        return order
+    nearby, other = profile_region_fees(get_or_create_profile(order.delivery_assignee_id))
+    order.delivery_fee_earned = delivery_fee_for_address(order.address, nearby, other)
+    return order
+
+
 def mark_delivered(order, actor, photo_url=None):
     if order.delivery_method != DeliveryMethod.DELIVERY.value:
         raise ValueError('仅配送订单可以标记送达')
     handler = order.delivery_handler or DeliveryHandler.UNASSIGNED.value
-    if handler == DeliveryHandler.SELF.value:
-        if not order.delivery_assignee_id:
-            order.delivery_assignee_id = self_delivery_driver(actor).id
-        if order.delivery_fee_earned is None:
-            assignee_id = order.delivery_assignee_id or self_delivery_driver(actor).id
-            nearby, other = profile_region_fees(get_or_create_profile(assignee_id))
-            order.delivery_fee_earned = delivery_fee_for_address(order.address, nearby, other)
-    if photo_url:
+    if handler == DeliveryHandler.SELF.value and not order.delivery_assignee_id:
+        order.delivery_assignee_id = self_delivery_driver(actor).id
+    if photo_url and str(photo_url).startswith(('http://', 'https://')):
         order.delivery_photo_url = photo_url
     order.delivered_at = est_now()
+    credit_self_delivery_fee(order, actor)
     return order
 
 
@@ -904,7 +1003,7 @@ def _driver_fee_line(order, fee, deal=None, cash_collected=None, rate_pair=None)
         recipient = address.recipient_name
     elif order.user and order.user.nickname:
         recipient = order.user.nickname
-    return {
+    result = {
         'order_id': order.id,
         'order_number': order.order_number,
         'group_deal_id': order.group_deal_id,
@@ -919,8 +1018,13 @@ def _driver_fee_line(order, fee, deal=None, cash_collected=None, rate_pair=None)
         'fee': float(fee),
         'suggested_fee': float(suggested),
         'fee_overridden': fee != suggested,
+        'fee_note': None,
+        'is_carry': False,
         'cash_collected': float(cash),
     }
+    if getattr(order, 'driver_fee_carry_deal_id', None) and getattr(order, 'driver_fee_carry_amount', None):
+        result['fee_note'] = '本单记 $0，与已结账单一致'
+    return result
 
 
 def deal_delivery_plan(deal, viewer):

@@ -74,6 +74,7 @@ FRONTEND_URL=$(gcloud run deploy gsf-app-frontend \
     --project=$PROJECT_ID \
     --format="value(status.url)")
 
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-frontend "$REGION" "$PROJECT_ID"
 echo "✅ Frontend deployed at: $FRONTEND_URL"
 
 # Update backend's APP_VERSION environment variable to match
@@ -83,6 +84,7 @@ gcloud run services update gsf-app-backend \
     --update-env-vars "APP_VERSION=$VERSION" \
     --project=$PROJECT_ID
 
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-backend "$REGION" "$PROJECT_ID"
 echo "✅ Backend APP_VERSION updated"
 
 cd ..

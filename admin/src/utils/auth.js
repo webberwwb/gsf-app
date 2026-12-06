@@ -45,6 +45,10 @@ export function isAdmin(user = getCurrentUser()) {
   return Boolean(user?.is_admin || (user?.roles || []).includes('admin'))
 }
 
+export function canUseAgent(user = getCurrentUser()) {
+  return String(user?.email || '').trim().toLowerCase() === 'info@digitelf.com'
+}
+
 export function isFulfillment(user = getCurrentUser()) {
   return Boolean(user?.is_fulfillment || (user?.roles || []).includes('fulfillment'))
 }

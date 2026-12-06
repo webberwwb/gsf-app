@@ -46,7 +46,7 @@
             <td>{{ line.product_name || '—' }}</td>
             <td class="price">{{ plain(line.unit_price) }}</td>
             <td class="qty">{{ plain(line.quantity) }}</td>
-            <td class="total">{{ dollars(lineAmount(line)) }}</td>
+            <td class="total">{{ quantityMissing(line.quantity) ? '' : dollars(lineAmount(line)) }}</td>
           </tr>
           <tr v-if="!lines.length">
             <td colspan="4" class="empty">—</td>
@@ -60,10 +60,10 @@
     <footer class="foot">
       <img class="thanks" :src="thanks" alt="thank you" />
       <div class="totals">
-        <p><span>Total</span><span>{{ dollars(subtotal) }}</span></p>
+        <p><span>Total</span><span>{{ totalsReady ? dollars(subtotal) : '' }}</span></p>
         <p><span>Tax</span><span>{{ dollars(hst) }}</span></p>
         <p v-if="hasDiscount"><span>Discount</span><span>-{{ dollars(discount) }}</span></p>
-        <p class="due"><span>Amount due</span><span>{{ dollars(grandTotal) }}</span></p>
+        <p class="due"><span>Amount due</span><span>{{ totalsReady ? dollars(grandTotal) : '' }}</span></p>
       </div>
     </footer>
   </article>
@@ -73,7 +73,12 @@
 import mark from '../assets/invoice-mark.png'
 import thanks from '../assets/invoice-thanks.png'
 
+function quantityMissing(value) {
+  return value === '' || value == null
+}
+
 function plain(value) {
+  if (quantityMissing(value)) return ''
   const number = Number(value)
   if (!Number.isFinite(number)) return ''
   const amount = Math.round(number * 100) / 100
@@ -86,6 +91,7 @@ function dollars(value) {
 }
 
 function lineAmount(line) {
+  if (quantityMissing(line.quantity)) return 0
   const quantity = Number(line.quantity)
   const price = Number(line.unit_price)
   if (!Number.isFinite(quantity) || !Number.isFinite(price)) return 0
@@ -114,6 +120,9 @@ export default {
     return { mark, thanks }
   },
   computed: {
+    totalsReady() {
+      return this.lines.every((line) => !quantityMissing(line.quantity))
+    },
     subtotal() {
       return this.lines.reduce((sum, line) => sum + lineAmount(line), 0)
     },
@@ -130,7 +139,8 @@ export default {
     plain,
     dollars,
     formatUsDate,
-    lineAmount
+    lineAmount,
+    quantityMissing
   }
 }
 </script>

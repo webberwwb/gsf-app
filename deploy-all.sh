@@ -133,17 +133,26 @@ wait_for_build $BUILD_ID $PROJECT_ID || {
     exit 1
 }
 
-ENV_VARS="MYSQL_DATABASE=gsf_app,GOOGLE_OAUTH_REDIRECT_URI=https://backend.grainstoryfarm.ca/api/auth/google/callback,ADMIN_FRONTEND_URL=https://admin.grainstoryfarm.ca,APP_FRONTEND_URL=https://app.grainstoryfarm.ca,APP_VERSION=$FRONTEND_VERSION"
-SECRETS="MYSQL_USER=mysql-user:latest,MYSQL_PASSWORD=mysql-password:latest,SECRET_KEY=secret-key:latest,TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,GOOGLE_OAUTH_CLIENT_SECRET=google-oauth-client-secret:latest,CRON_SECRET=cron-secret:latest,STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_PUBLISHABLE_KEY=stripe-publishable-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest,STRIPE_DASHBOARD_BASE=stripe-dashboard-base:latest,GOOGLE_MAPS_API_KEY=google-maps-api-key:latest"
+# Deploy the image produced by this build, rather than resolving a mutable tag.
+BACKEND_IMAGE_DIGEST=$(gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --format="value(results.images[0].digest)")
+if [[ ! "$BACKEND_IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "Error: Backend build did not return a valid image digest"
+    exit 1
+fi
+BACKEND_IMAGE="gcr.io/$PROJECT_ID/gsf-app-backend@$BACKEND_IMAGE_DIGEST"
+echo "Deploying backend image: $BACKEND_IMAGE"
+
+ENV_VARS="MYSQL_DATABASE=gsf_app,GOOGLE_OAUTH_REDIRECT_URI=https://backend.grainstoryfarm.ca/api/auth/google/callback,ADMIN_FRONTEND_URL=https://admin.grainstoryfarm.ca,APP_FRONTEND_URL=https://app.grainstoryfarm.ca,APP_VERSION=$FRONTEND_VERSION,DEEPSEEK_MODEL=deepseek-flash,DEEPSEEK_BASE_URL=https://api.deepseek.com"
+SECRETS="MYSQL_USER=mysql-user:latest,MYSQL_PASSWORD=mysql-password:latest,SECRET_KEY=secret-key:latest,TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,GOOGLE_OAUTH_CLIENT_SECRET=google-oauth-client-secret:latest,CRON_SECRET=cron-secret:latest,STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_PUBLISHABLE_KEY=stripe-publishable-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest,STRIPE_DASHBOARD_BASE=stripe-dashboard-base:latest,GOOGLE_MAPS_API_KEY=google-maps-api-key:latest,DEEPSEEK_API_KEY=deepseek-api-key:latest"
 
 BACKEND_URL=$(gcloud run deploy gsf-app-backend \
-    --image gcr.io/$PROJECT_ID/gsf-app-backend \
+    --image "$BACKEND_IMAGE" \
     --platform managed \
     --region $REGION \
     --allow-unauthenticated \
     --add-cloudsql-instances $PROJECT_ID:us-central1:gsf-app-mysql \
     --update-env-vars "$ENV_VARS" \
-    --remove-env-vars MYSQL_USER,MYSQL_PASSWORD,SECRET_KEY,TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN,GOOGLE_OAUTH_CLIENT_SECRET,CRON_SECRET,STRIPE_SECRET_KEY,STRIPE_PUBLISHABLE_KEY,STRIPE_WEBHOOK_SECRET,STRIPE_DASHBOARD_BASE,GOOGLE_MAPS_API_KEY \
+    --remove-env-vars MYSQL_USER,MYSQL_PASSWORD,SECRET_KEY,TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN,GOOGLE_OAUTH_CLIENT_SECRET,CRON_SECRET,STRIPE_SECRET_KEY,STRIPE_PUBLISHABLE_KEY,STRIPE_WEBHOOK_SECRET,STRIPE_DASHBOARD_BASE,GOOGLE_MAPS_API_KEY,DEEPSEEK_API_KEY \
     --update-secrets "$SECRETS" \
     --execution-environment gen2 \
     --session-affinity \
@@ -155,6 +164,10 @@ BACKEND_URL=$(gcloud run deploy gsf-app-backend \
     --no-cpu-throttling \
     --project=$PROJECT_ID \
     --format="value(status.url)")
+
+# Cloud Run preserves traffic pinned to an older revision across deployments.
+# Follow LATEST explicitly so a successful build also becomes the live backend.
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-backend "$REGION" "$PROJECT_ID"
 
 echo "Backend deployed at: $BACKEND_URL"
 
@@ -203,6 +216,7 @@ FRONTEND_URL=$(gcloud run deploy gsf-app-frontend \
     --project=$PROJECT_ID \
     --format="value(status.url)")
 
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-frontend "$REGION" "$PROJECT_ID"
 echo "Frontend deployed at: $FRONTEND_URL"
 
 # Deploy Admin
@@ -236,6 +250,7 @@ ADMIN_URL=$(gcloud run deploy gsf-app-admin \
     --project=$PROJECT_ID \
     --format="value(status.url)")
 
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-admin "$REGION" "$PROJECT_ID"
 echo "Admin deployed at: $ADMIN_URL"
 
 # Map custom domain to frontend

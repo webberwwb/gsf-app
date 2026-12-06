@@ -149,12 +149,16 @@ def _apply_lines(delivery, raw_lines):
         name = _text(raw.get('product_name')) or (product.name if product else None)
         if not name:
             raise ValueError('product_name is required')
-        quantity = _money_field(raw.get('quantity'), 'quantity')
-        if quantity <= 0:
-            raise ValueError('quantity must be greater than 0')
+        raw_quantity = raw.get('quantity')
+        if raw_quantity in (None, ''):
+            quantity = None
+        else:
+            quantity = _money_field(raw_quantity, 'quantity')
+            if quantity <= 0:
+                raise ValueError('quantity must be greater than 0')
         unit = _text(raw.get('unit')) or 'pc'
         unit_price = _money_field(raw.get('unit_price', 0), 'unit_price')
-        amount = round_money(quantity * unit_price)
+        amount = round_money(0 if quantity is None else quantity * unit_price)
         subtotal += amount
         delivery.lines.append(BDeliveryLine(
             product_id=product_id,

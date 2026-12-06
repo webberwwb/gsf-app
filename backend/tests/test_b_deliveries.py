@@ -87,3 +87,31 @@ def test_delivery_stores_prices_when_sheet_hides_them(app, db_session):
     assert paid.get_json()['delivery']['payment_status'] == 'paid'
     assert paid.get_json()['delivery']['show_prices'] is True
     assert paid.get_json()['delivery']['paid_at']
+
+
+def test_delivery_line_quantity_can_stay_blank(app, db_session):
+    headers = _admin()
+    client = app.test_client()
+    merchant = client.post('/api/admin/b-merchants', json={
+        'name': 'Fusion Foodmart',
+    }, headers=headers)
+    assert merchant.status_code == 201, merchant.get_json()
+    merchant_id = merchant.get_json()['merchant']['id']
+
+    created = client.post('/api/admin/b-deliveries', json={
+        'merchant_id': merchant_id,
+        'invoice_date': '2026-12-05',
+        'due_date': '2026-12-12',
+        'lines': [
+            {'product_name': 'Chicken', 'quantity': None, 'unit': 'lb', 'unit_price': 4},
+            {'product_name': 'Duck', 'quantity': '', 'unit': 'item', 'unit_price': 12},
+            {'product_name': 'Pegion', 'quantity': 3, 'unit': 'pc', 'unit_price': 10},
+        ],
+    }, headers=headers)
+    assert created.status_code == 201, created.get_json()
+    lines = created.get_json()['delivery']['lines']
+    assert lines[0]['quantity'] is None
+    assert lines[0]['amount'] == 0
+    assert lines[1]['quantity'] is None
+    assert lines[2]['quantity'] == 3
+    assert created.get_json()['delivery']['subtotal'] == 30

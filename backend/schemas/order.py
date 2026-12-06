@@ -9,7 +9,11 @@ class OrderItemSchema(Schema):
     product_id = fields.Integer(required=True, validate=validate.Range(min=1))
     quantity = fields.Integer(required=True, validate=validate.Range(min=1))
     pricing_type = fields.String(missing='per_item', validate=validate.OneOf(['per_item', 'weight_range', 'unit_weight', 'bundled_weight']))
-    variant_id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
+    variant_id = fields.Integer(
+        allow_none=True,
+        validate=validate.Range(min=1),
+        metadata={'note': '商品有选项时必填，填选项 id，不要填选项名字。'},
+    )
     accept_substitute = fields.Boolean(allow_none=True)
     cutting = fields.Boolean(missing=False)
     
@@ -137,7 +141,11 @@ class AdminCreateOrderSchema(Schema):
     items = fields.List(fields.Nested(OrderItemSchema), required=True, validate=validate.Length(min=1))
     delivery_method = fields.String(missing=DeliveryMethod.PICKUP.value, validate=validate.OneOf(DeliveryMethod.get_all_values()))
     address_id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
-    pickup_location = fields.String(allow_none=True, validate=validate.Length(max=100))
+    pickup_location = fields.String(
+        allow_none=True,
+        validate=[validate.Length(max=100), validate.OneOf(['markham'])],
+        metadata={'note': '只有万锦（Woodbine Ave & 16th Avenue）。可不填，不填就是万锦。不要问用户选点。'},
+    )
     payment_method = fields.String(missing=PaymentMethod.CASH.value, validate=validate.OneOf(PaymentMethod.get_all_values()))
     notes = fields.String(allow_none=True, validate=validate.Length(max=1000))
 

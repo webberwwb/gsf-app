@@ -19,71 +19,89 @@
 
       <div class="modal-body">
         <div v-if="loading" class="loading">加载中...</div>
-        <div v-else-if="error" class="error-message">{{ error }}</div>
         <template v-else>
-          <!-- Order Summary -->
-          <div class="orders-summary">
-            <h3>将合并以下订单:</h3>
-            <div class="orders-list">
-              <div v-for="(order, index) in orders" :key="order.id" class="order-item">
-                <div class="order-badge">订单 {{ index + 1 }}</div>
-                <div class="order-details">
-                  <div class="order-number">{{ order.order_number }}</div>
-                  <div class="order-info">
-                    <span>商品: {{ order.items?.length || 0 }}件</span>
-                    <span>总价: ${{ formatStatMoney(orderFinalTotalNumber(order)) }}</span>
-                  </div>
-                  <div class="order-meta">
-                    <span v-if="order.payment_method" class="meta-item">
-                      支付: {{ getPaymentMethodText(order.payment_method) }}
-                    </span>
-                    <span v-if="order.delivery_method" class="meta-item">
-                      {{ getDeliveryMethodText(order.delivery_method) }}
-                    </span>
-                    <span v-if="order.notes" class="meta-item">备注: {{ order.notes }}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div v-if="error" class="error-message">{{ error }}</div>
+          <div class="order-view-tabs" role="tablist">
+            <button
+              type="button"
+              class="order-view-tab"
+              :class="{ active: mergeTab === 'current' }"
+              @click="mergeTab = 'current'">
+              当前订单（合并后）
+            </button>
+            <button
+              type="button"
+              class="order-view-tab"
+              :class="{ active: mergeTab === 'original' }"
+              @click="mergeTab = 'original'">
+              原始订单
+              <span v-if="hasFulfillmentMismatch" class="tab-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div v-show="mergeTab === 'current'">
+          <div v-if="hasFulfillmentMismatch" class="mismatch-banner" role="alert">
+            <strong>{{ mismatchTitle }}</strong>
+            <p v-if="hasConflict('delivery_method')">
+              配送：
+              <span v-for="order in orders" :key="`d-${order.id}`" class="mismatch-chip">
+                {{ orderLabel(order) }} {{ getDeliveryMethodText(order.delivery_method) }}
+                <template v-if="order.delivery_method === 'pickup' && order.pickup_location">
+                  · {{ getPickupLocationText(order.pickup_location) }}
+                </template>
+              </span>
+            </p>
+            <p v-if="hasConflict('address_id')">
+              地址：
+              <span v-for="choice in addressChoices" :key="`addr-chip-${choice.id}`" class="mismatch-chip">
+                {{ choice.labels.join('、') }} {{ formatAddress(choice.address) }}
+              </span>
+            </p>
+            <p v-if="hasConflict('payment_method')">
+              付款：
+              <span v-for="order in orders" :key="`p-${order.id}`" class="mismatch-chip">
+                {{ orderLabel(order) }} {{ getPaymentMethodText(order.payment_method) }}
+              </span>
+            </p>
+            <p class="mismatch-note">合并后只保留一个地址。各单备注都会保留，没选中的地址在「原始订单」里。</p>
           </div>
 
           <!-- Conflict Resolution -->
-          <div class="conflict-resolution">
+          <div v-if="showResolution" class="conflict-resolution">
             <h3>选择要保留的信息:</h3>
             
             <!-- Payment Method -->
-            <div v-if="hasConflict('payment_method')" class="conflict-section">
-              <label class="conflict-label">支付方式:</label>
+            <div v-if="hasConflict('payment_method')" class="conflict-section conflict-section--alert">
+              <label class="conflict-label">支付方式不一致，请选择保留哪一种:</label>
               <div class="conflict-options">
-                <label 
-                  v-for="(order, index) in orders" 
-                  :key="`payment-${order.id}`"
+                <label
+                  v-for="choice in distinctChoices('payment_method')"
+                  :key="`payment-${choice.value}`"
                   class="radio-option"
-                  :class="{ 'selected': mergeData.keep_payment_method === order.payment_method }">
-                  <input 
-                    type="radio" 
-                    :value="order.payment_method" 
+                  :class="{ 'selected': mergeData.keep_payment_method === choice.value }">
+                  <input
+                    type="radio"
+                    :value="choice.value"
                     v-model="mergeData.keep_payment_method" />
-                  <span>订单 {{ index + 1 }}: {{ getPaymentMethodText(order.payment_method) }}</span>
+                  <span>{{ choice.labels }}：{{ getPaymentMethodText(choice.value) }}</span>
                 </label>
               </div>
             </div>
 
             <!-- Delivery Method -->
-            <div v-if="hasConflict('delivery_method')" class="conflict-section">
-              <label class="conflict-label">配送方式:</label>
+            <div v-if="hasConflict('delivery_method')" class="conflict-section conflict-section--alert">
+              <label class="conflict-label">配送方式不一致，请选择保留哪一种:</label>
               <div class="conflict-options">
-                <label 
-                  v-for="(order, index) in orders" 
-                  :key="`delivery-${order.id}`"
+                <label
+                  v-for="choice in distinctChoices('delivery_method')"
+                  :key="`delivery-${choice.value}`"
                   class="radio-option"
-                  :class="{ 'selected': mergeData.keep_delivery_method === order.delivery_method }">
-                  <input 
-                    type="radio" 
-                    :value="order.delivery_method" 
+                  :class="{ 'selected': mergeData.keep_delivery_method === choice.value }">
+                  <input
+                    type="radio"
+                    :value="choice.value"
                     v-model="mergeData.keep_delivery_method"
                     @change="handleDeliveryMethodChange" />
-                  <span>订单 {{ index + 1 }}: {{ getDeliveryMethodText(order.delivery_method) }}</span>
+                  <span>{{ choice.labels }}：{{ getDeliveryMethodText(choice.value) }}</span>
                 </label>
               </div>
             </div>
@@ -101,66 +119,35 @@
                     type="radio" 
                     :value="order.pickup_location" 
                     v-model="mergeData.keep_pickup_location" />
-                  <span>订单 {{ index + 1 }}: {{ getPickupLocationText(order.pickup_location) }}</span>
+                  <span>{{ orderLabel(order) }}: {{ getPickupLocationText(order.pickup_location) }}</span>
                 </label>
               </div>
             </div>
 
             <!-- Address (if delivery) -->
-            <div v-if="mergeData.keep_delivery_method === 'delivery' && hasConflict('address_id')" class="conflict-section">
-              <label class="conflict-label">配送地址:</label>
+            <div v-if="needsAddressChoice" class="conflict-section conflict-section--alert">
+              <label class="conflict-label">有 {{ addressChoices.length }} 个不同地址，请选择保留哪一个:</label>
               <div class="conflict-options">
-                <label 
-                  v-for="(order, index) in orders.filter(o => o.address)" 
-                  :key="`address-${order.id}`"
-                  class="radio-option"
-                  :class="{ 'selected': mergeData.keep_address_id === order.address_id }">
-                  <input 
-                    type="radio" 
-                    :value="order.address_id" 
+                <label
+                  v-for="choice in addressChoices"
+                  :key="`address-${choice.id}`"
+                  class="radio-option address-choice"
+                  :class="{ selected: mergeData.keep_address_id === choice.id }">
+                  <input
+                    type="radio"
+                    :value="choice.id"
                     v-model="mergeData.keep_address_id" />
-                  <span>订单 {{ index + 1 }}: {{ formatAddress(order.address) }}</span>
+                  <span class="address-choice-body">
+                    <strong>{{ choice.labels.join('、') }}</strong>
+                    <AddressDetails :address="choice.address" />
+                  </span>
                 </label>
               </div>
             </div>
 
-            <!-- Notes -->
             <div v-if="hasAnyNotes()" class="conflict-section">
-              <label class="conflict-label">备注:</label>
-              <div class="conflict-options">
-                <label
-                  class="radio-option"
-                  :class="{ selected: mergeData.notes_action === 'combine' }">
-                  <input
-                    type="radio"
-                    value="combine"
-                    v-model="mergeData.notes_action" />
-                  <span>保留全部备注（合并，默认）</span>
-                </label>
-                <p v-if="mergeData.notes_action === 'combine'" class="notes-preview">{{ combinedNotesPreview }}</p>
-                <label
-                  v-for="(order, index) in orders.filter(o => o.notes)"
-                  :key="`notes-${order.id}`"
-                  class="radio-option"
-                  :class="{ selected: mergeData.notes_action === 'replace' && mergeData.keep_notes === order.notes }"
-                  @click="selectReplaceNotes(order.notes)">
-                  <input
-                    type="radio"
-                    name="merge-notes"
-                    :checked="mergeData.notes_action === 'replace' && mergeData.keep_notes === order.notes"
-                    @change="selectReplaceNotes(order.notes)" />
-                  <span>仅订单 {{ index + 1 }}: {{ order.notes }}</span>
-                </label>
-                <label
-                  class="radio-option"
-                  :class="{ selected: mergeData.notes_action === 'clear' }">
-                  <input
-                    type="radio"
-                    value="clear"
-                    v-model="mergeData.notes_action" />
-                  <span>清空备注</span>
-                </label>
-              </div>
+              <label class="conflict-label">备注（全部保留）</label>
+              <p class="notes-preview">{{ combinedNotesPreview }}</p>
             </div>
           </div>
 
@@ -184,6 +171,59 @@
               <span class="total-price">${{ formatStatMoney(mergedTotal) }}</span>
             </div>
           </div>
+          </div>
+
+          <div v-show="mergeTab === 'original'" class="orders-summary">
+            <h3>原始订单</h3>
+            <div class="orders-list">
+              <div v-for="order in orders" :key="order.id" class="order-item">
+                <div class="order-item-head">
+                  <div class="order-badge">{{ orderLabel(order) }}</div>
+                  <div class="order-number">{{ order.order_number }}</div>
+                </div>
+                <div class="order-details">
+                  <div class="order-info">
+                    <span>商品 {{ order.items?.length || 0 }} 件</span>
+                    <span>总价 ${{ formatStatMoney(orderFinalTotalNumber(order)) }}</span>
+                    <span v-if="Number(order.shipping_fee)">运费 ${{ formatStatMoney(order.shipping_fee) }}</span>
+                  </div>
+                  <div class="order-meta">
+                    <span
+                      class="meta-item"
+                      :class="{ 'meta-item--warn': hasConflict('payment_method') }">
+                      支付: {{ getPaymentMethodText(order.payment_method) || '未选' }}
+                    </span>
+                    <span
+                      class="meta-item"
+                      :class="{ 'meta-item--warn': hasConflict('delivery_method') }">
+                      {{ getDeliveryMethodText(order.delivery_method) }}
+                      <template v-if="order.delivery_method === 'pickup'">
+                        · {{ getPickupLocationText(order.pickup_location) }}
+                      </template>
+                    </span>
+                  </div>
+                  <div
+                    v-if="order.delivery_method === 'delivery'"
+                    class="order-address"
+                    :class="{ 'order-address--warn': hasConflict('address_id') }">
+                    <AddressDetails v-if="order.address" :address="order.address" />
+                    <span v-else class="order-missing">未填配送地址</span>
+                  </div>
+                  <div v-if="order.notes" class="order-notes">
+                    <span class="detail-label">备注</span>
+                    <p>{{ order.notes }}</p>
+                  </div>
+                  <ul v-if="order.items?.length" class="order-lines">
+                    <li v-for="item in order.items" :key="item.id || item.product_id">
+                      {{ lineName(item) }}
+                      <span v-if="lineSubLabel(item)">{{ lineSubLabel(item) }}</span>
+                      ×{{ item.quantity }}
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
         </template>
       </div>
 
@@ -193,6 +233,7 @@
         </button>
         <button @click="handleMerge" class="merge-btn" :disabled="merging || !canMerge">
           <span v-if="merging">合并中...</span>
+          <span v-else-if="!canMerge">{{ confirmBlockReason }}</span>
           <span v-else>确认合并</span>
         </button>
       </div>
@@ -202,11 +243,13 @@
 
 <script>
 import apiClient from '../api/client'
+import AddressDetails from './AddressDetails.vue'
 import { formatOrderMoney2, orderFinalTotalNumber } from '../utils/orderPricing'
 import { roundMoney } from '../utils/productPriceDisplay'
 
 export default {
   name: 'OrderMergeModal',
+  components: { AddressDetails },
   props: {
     show: {
       type: Boolean,
@@ -222,6 +265,7 @@ export default {
       loading: false,
       error: null,
       merging: false,
+      mergeTab: 'current',
       mergeData: {
         keep_payment_method: null,
         keep_delivery_method: null,
@@ -270,6 +314,59 @@ export default {
     mergedTotal() {
       return roundMoney(this.mergedItems.reduce((sum, item) => sum + item.total_price, 0))
     },
+    addressChoices() {
+      const grouped = new Map()
+      this.orders.forEach((order) => {
+        if (!order.address_id || !order.address) return
+        if (!grouped.has(order.address_id)) {
+          grouped.set(order.address_id, {
+            id: order.address_id,
+            address: order.address,
+            labels: []
+          })
+        }
+        grouped.get(order.address_id).labels.push(this.orderLabel(order))
+      })
+      return [...grouped.values()]
+    },
+    needsAddressChoice() {
+      return this.mergeData.keep_delivery_method === 'delivery' && this.hasConflict('address_id')
+    },
+    hasFulfillmentMismatch() {
+      return this.hasConflict('payment_method')
+        || this.hasConflict('delivery_method')
+        || this.hasConflict('address_id')
+    },
+    mismatchTitle() {
+      const parts = []
+      if (this.hasConflict('delivery_method')) parts.push('配送方式')
+      if (this.hasConflict('address_id')) parts.push('地址')
+      if (this.hasConflict('payment_method')) parts.push('付款')
+      return `${parts.join('、')}不一致，请先选择要保留的`
+    },
+    confirmBlockReason() {
+      if (this.hasConflict('delivery_method') && !this.mergeData.keep_delivery_method) {
+        return '请先选择配送方式'
+      }
+      if (this.needsAddressChoice && !this.mergeData.keep_address_id) {
+        return '请先选择地址'
+      }
+      if (this.hasConflict('payment_method') && !this.mergeData.keep_payment_method) {
+        return '请先选择付款方式'
+      }
+      if (this.mergeData.keep_delivery_method === 'pickup' &&
+          this.firstFilled('pickup_location') &&
+          !this.mergeData.keep_pickup_location) {
+        return '请先选择自取点'
+      }
+      return '请先选择保留方式'
+    },
+    showResolution() {
+      return this.hasFulfillmentMismatch
+        || this.hasAnyNotes()
+        || (this.mergeData.keep_delivery_method === 'pickup' && this.hasConflict('pickup_location'))
+        || (this.mergeData.keep_delivery_method === 'delivery' && this.hasConflict('address_id'))
+    },
     canMerge() {
       // Check if all conflicts are resolved
       if (this.hasConflict('payment_method') && !this.mergeData.keep_payment_method) {
@@ -278,13 +375,13 @@ export default {
       if (this.hasConflict('delivery_method') && !this.mergeData.keep_delivery_method) {
         return false
       }
-      if (this.mergeData.keep_delivery_method === 'pickup' && 
-          this.hasConflict('pickup_location') && 
+      if (this.mergeData.keep_delivery_method === 'pickup' &&
+          this.firstFilled('pickup_location') &&
           !this.mergeData.keep_pickup_location) {
         return false
       }
-      if (this.mergeData.keep_delivery_method === 'delivery' && 
-          this.hasConflict('address_id') && 
+      if (this.mergeData.keep_delivery_method === 'delivery' &&
+          this.firstFilled('address_id') &&
           !this.mergeData.keep_address_id) {
         return false
       }
@@ -304,22 +401,63 @@ export default {
     },
     orderFinalTotalNumber,
     initializeMergeData() {
-      // Initialize with values from first order
-      if (this.orders.length > 0) {
-        const firstOrder = this.orders[0]
-        this.mergeData.keep_payment_method = firstOrder.payment_method
-        this.mergeData.keep_delivery_method = firstOrder.delivery_method
-        this.mergeData.keep_address_id = firstOrder.address_id
-        this.mergeData.keep_pickup_location = firstOrder.pickup_location
-        
-        // For notes: find the first order with notes, or default to empty string
-        this.mergeData.keep_notes = null
-        this.mergeData.notes_action = this.hasAnyNotes() ? 'combine' : 'clear'
+      this.mergeData.keep_payment_method = this.hasConflict('payment_method')
+        ? null
+        : this.firstFilled('payment_method')
+      this.mergeData.keep_delivery_method = this.hasConflict('delivery_method')
+        ? null
+        : this.firstFilled('delivery_method')
+      this.mergeData.keep_notes = null
+      this.mergeData.notes_action = 'combine'
+      this.applySideDefaults()
+      this.mergeTab = 'current'
+      this.error = null
+    },
+    firstFilled(field) {
+      for (const order of this.orders) {
+        const value = order[field]
+        if (value !== null && value !== undefined && value !== '') return value
+      }
+      return null
+    },
+    applySideDefaults() {
+      const method = this.mergeData.keep_delivery_method
+      if (method === 'delivery') {
+        this.mergeData.keep_pickup_location = null
+        this.mergeData.keep_address_id = this.hasConflict('address_id')
+          ? null
+          : this.firstFilled('address_id')
+      } else if (method === 'pickup') {
+        this.mergeData.keep_address_id = null
+        this.mergeData.keep_pickup_location = this.hasConflict('pickup_location')
+          ? null
+          : this.firstFilled('pickup_location')
+      } else {
+        this.mergeData.keep_address_id = null
+        this.mergeData.keep_pickup_location = null
       }
     },
-    selectReplaceNotes(notes) {
-      this.mergeData.notes_action = 'replace'
-      this.mergeData.keep_notes = notes
+    orderLabel(order) {
+      const index = this.orders.findIndex((row) => row.id === order.id)
+      return `订单 ${index + 1}`
+    },
+    distinctChoices(field) {
+      const grouped = new Map()
+      this.orders.forEach((order) => {
+        const value = order[field]
+        if (value === null || value === undefined || value === '') return
+        if (!grouped.has(value)) grouped.set(value, [])
+        grouped.get(value).push(this.orderLabel(order))
+      })
+      return [...grouped.entries()].map(([value, labels]) => ({
+        value,
+        labels: labels.join('、')
+      }))
+    },
+    lineName(item) {
+      const variant = item.variant_name || item.variant?.name
+      const base = item.product?.name || `商品 ${item.product_id}`
+      return variant ? `${base} (${variant})` : base
     },
     lineSubLabel(item) {
       if (item.is_unavailable && item.accept_substitute === true) return '· 备选'
@@ -344,12 +482,7 @@ export default {
       return this.orders.some(order => order.notes && order.notes.trim() !== '')
     },
     handleDeliveryMethodChange() {
-      // Clear related fields when delivery method changes
-      if (this.mergeData.keep_delivery_method === 'pickup') {
-        this.mergeData.keep_address_id = null
-      } else if (this.mergeData.keep_delivery_method === 'delivery') {
-        this.mergeData.keep_pickup_location = null
-      }
+      this.applySideDefaults()
     },
     async handleMerge() {
       if (!this.canMerge) {
@@ -367,8 +500,8 @@ export default {
           keep_delivery_method: this.mergeData.keep_delivery_method,
           keep_address_id: this.mergeData.keep_address_id,
           keep_pickup_location: this.mergeData.keep_pickup_location,
-          keep_notes: this.mergeData.notes_action === 'replace' ? this.mergeData.keep_notes : null,
-          notes_action: this.mergeData.notes_action
+          keep_notes: null,
+          notes_action: 'combine'
         })
 
         this.$emit('merged', response.data.merged_order)
@@ -559,13 +692,151 @@ export default {
   gap: var(--md-spacing-sm);
 }
 
+.order-view-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px 0 8px;
+}
+
+.order-view-tab {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: var(--surface-card);
+  color: rgba(0, 0, 0, 0.75);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.order-view-tab.active {
+  background: var(--md-primary);
+  color: var(--text-on-brand);
+  border-color: transparent;
+}
+
+.tab-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: #E53935;
+  vertical-align: middle;
+}
+
+.order-view-tab.active .tab-dot {
+  background: #fff;
+}
+
+.mismatch-banner {
+  background: #FFF8E1;
+  border: 2px solid #F0A800;
+  border-radius: 12px;
+  padding: var(--md-spacing-md);
+  margin-bottom: var(--md-spacing-md);
+  color: rgba(0, 0, 0, 0.87);
+}
+
+.mismatch-banner strong {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.mismatch-banner p {
+  margin: 0 0 6px 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.mismatch-note {
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.mismatch-chip {
+  display: inline-block;
+  margin: 2px 6px 2px 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: #FFEBEE;
+  color: #C62828;
+  font-weight: 600;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.order-address--warn {
+  padding: 8px;
+  border-radius: 8px;
+  background: #FFEBEE;
+  border: 1px solid #E57373;
+}
+
+.address-choice {
+  align-items: flex-start;
+}
+
+.address-choice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .order-item {
   display: flex;
-  gap: var(--md-spacing-md);
+  flex-direction: column;
+  gap: var(--md-spacing-sm);
   padding: var(--md-spacing-md);
   background: var(--surface-subtle);
   border-radius: 8px;
   border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.order-item-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--md-spacing-sm);
+}
+
+.order-address,
+.order-notes {
+  margin-top: 4px;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+.order-notes p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detail-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.5);
+}
+
+.order-missing {
+  color: #C62828;
+  font-size: 0.875rem;
+}
+
+.order-lines {
+  margin: 4px 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.8125rem;
+  color: rgba(0, 0, 0, 0.75);
+}
+
+.order-lines li {
+  margin-bottom: 2px;
 }
 
 .order-badge {
@@ -586,7 +857,7 @@ export default {
   font-family: 'Courier New', monospace;
   font-weight: 600;
   color: rgba(0, 0, 0, 0.87);
-  margin-bottom: 4px;
+  word-break: break-all;
 }
 
 .order-info {
@@ -611,8 +882,21 @@ export default {
   color: var(--warning-text);
 }
 
+.meta-item--warn {
+  background: #FFEBEE;
+  color: #C62828;
+  font-weight: 700;
+}
+
 .conflict-section {
   margin-bottom: var(--md-spacing-md);
+}
+
+.conflict-section--alert {
+  padding: var(--md-spacing-sm);
+  border-radius: 10px;
+  background: #FFF8E1;
+  border: 2px solid #F0A800;
 }
 
 .conflict-label {
@@ -674,6 +958,7 @@ export default {
 .radio-option span {
   font-size: 0.875rem;
   color: rgba(0, 0, 0, 0.87);
+  word-break: break-word;
 }
 
 .items-list {
@@ -784,10 +1069,6 @@ export default {
 
   .modal-body {
     padding: var(--md-spacing-md);
-  }
-
-  .order-item {
-    flex-direction: column;
   }
 
   .order-info {

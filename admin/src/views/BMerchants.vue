@@ -316,7 +316,7 @@
           </div>
           <div class="line-fields">
             <label>数量
-              <input v-model="line.quantity" type="number" min="0.01" step="0.01" />
+              <input v-model="line.quantity" type="number" min="0" step="0.01" placeholder="留空，稍后填写" />
             </label>
             <label>单位
               <input v-model="line.unit" type="text" />
@@ -507,7 +507,7 @@ function blankLine() {
     product_id: null,
     product_name: '',
     search: '',
-    quantity: 1,
+    quantity: '',
     unit: 'pc',
     unit_price: '',
     open: false
@@ -746,7 +746,7 @@ export default {
             product_id: line.product_id,
             product_name: line.product_name,
             search: line.product_name,
-            quantity: line.quantity,
+            quantity: line.quantity == null ? '' : line.quantity,
             unit: line.unit || 'pc',
             unit_price: line.unit_price,
             open: false
@@ -831,7 +831,7 @@ export default {
         lines: this.form.lines.map(line => ({
           product_id: line.product_id,
           product_name: (line.product_name || line.search || '').trim(),
-          quantity: line.quantity,
+          quantity: line.quantity === '' || line.quantity == null ? null : line.quantity,
           unit: (line.unit || 'pc').trim() || 'pc',
           unit_price: line.unit_price === '' ? 0 : line.unit_price
         }))

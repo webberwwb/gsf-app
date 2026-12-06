@@ -48,6 +48,8 @@ GOOGLE_OAUTH_REDIRECT_URI: https://backend.grainstoryfarm.ca/api/auth/google/cal
 ADMIN_FRONTEND_URL: https://admin.grainstoryfarm.ca
 APP_FRONTEND_URL: https://app.grainstoryfarm.ca
 ADMIN_ALLOWED_EMAILS: info@digitelf.com,grainstoryfarm@gmail.com,harris010908@gmail.com
+DEEPSEEK_MODEL: deepseek-flash
+DEEPSEEK_BASE_URL: https://api.deepseek.com
 EOF
 
 # Deploy backend with secrets from Secret Manager
@@ -60,7 +62,7 @@ gcloud run deploy gsf-app-backend \
     --allow-unauthenticated \
     --add-cloudsql-instances $CLOUDSQL_INSTANCE \
     --env-vars-file backend-env-temp.yaml \
-    --set-secrets "MYSQL_USER=mysql-user:latest,MYSQL_PASSWORD=mysql-password:latest,SECRET_KEY=secret-key:latest,TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,GOOGLE_OAUTH_CLIENT_SECRET=google-oauth-client-secret:latest,CRON_SECRET=cron-secret:latest,STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_PUBLISHABLE_KEY=stripe-publishable-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest,STRIPE_DASHBOARD_BASE=stripe-dashboard-base:latest,GOOGLE_MAPS_API_KEY=google-maps-api-key:latest" \
+    --set-secrets "MYSQL_USER=mysql-user:latest,MYSQL_PASSWORD=mysql-password:latest,SECRET_KEY=secret-key:latest,TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,GOOGLE_OAUTH_CLIENT_SECRET=google-oauth-client-secret:latest,CRON_SECRET=cron-secret:latest,STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_PUBLISHABLE_KEY=stripe-publishable-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest,STRIPE_DASHBOARD_BASE=stripe-dashboard-base:latest,GOOGLE_MAPS_API_KEY=google-maps-api-key:latest,DEEPSEEK_API_KEY=deepseek-api-key:latest" \
     --memory 512Mi \
     --cpu 1 \
     --timeout 300 \
@@ -72,6 +74,9 @@ gcloud run deploy gsf-app-backend \
     --cpu-boost \
     --no-cpu-throttling \
     --project=$PROJECT_ID
+
+# A previous rollback can leave traffic pinned to an old revision.
+bash "$SCRIPT_DIR/scripts/ensure-latest-traffic.sh" gsf-app-backend "$REGION" "$PROJECT_ID"
 
 # Clean up temporary file
 rm -f backend-env-temp.yaml

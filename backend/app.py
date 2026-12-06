@@ -133,6 +133,8 @@ def create_app(config_class=Config):
     try:
         from routes.admin import admin_bp
         app.register_blueprint(admin_bp, url_prefix='/api/admin')
+        from routes.admin_agent import admin_agent_bp
+        app.register_blueprint(admin_agent_bp, url_prefix='/api/admin')
     except ImportError:
         # Admin routes not available yet
         pass
@@ -209,6 +211,7 @@ def create_app(config_class=Config):
         app_url = config.APP_FRONTEND_URL.rstrip('/')
         ref_val = (preview['referral_code'] if preview else referral_service.normalize_referral_code(code) or code) or ''
         redirect_url = f'{app_url}/login?ref={quote(ref_val, safe="")}'
+        logo = html_module.escape(f'{app_url}/logos/gsf-share.jpg', quote=True)
         html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -218,6 +221,11 @@ def create_app(config_class=Config):
 <meta property="og:title" content="{title_text}" />
 <meta property="og:description" content="{desc}" />
 <meta property="og:type" content="website" />
+<meta property="og:image" content="{logo}" />
+<meta property="og:image:secure_url" content="{logo}" />
+<meta property="og:image:type" content="image/jpeg" />
+<meta property="og:image:width" content="600" />
+<meta property="og:image:height" content="600" />
 <meta http-equiv="refresh" content="0;url={redirect_url}" />
 </head>
 <body><p><a href="{redirect_url}">点击进入谷语农庄</a></p></body>
@@ -256,9 +264,17 @@ def create_app(config_class=Config):
         )
         steps = (recipe.body or '').strip().replace('\n', ' ')
         desc = html_module.escape(' '.join(part for part in (facts, steps) if part)[:80] or '谷语农庄菜谱')
-        image = html_module.escape(recipe.cover_image or '')
+        from utils.image_urls import public_image_url
+        raw_cover = (recipe.cover_image or '').strip()
+        image = public_image_url(raw_cover) if raw_cover else ''
+        if not image or not str(image).startswith(('http://', 'https://')):
+            image = f'{app_url}/logos/gsf-share.jpg'
+        image = html_module.escape(image, quote=True)
         redirect_url = f'{app_url}/recipes/{recipe.id}'
-        image_tag = f'<meta property="og:image" content="{image}" />' if image else ''
+        image_tag = (
+            f'<meta property="og:image" content="{image}" />\n'
+            f'<meta property="og:image:secure_url" content="{image}" />'
+        )
         html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>

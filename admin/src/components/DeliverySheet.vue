@@ -24,8 +24,8 @@
             <td>{{ index + 1 }}</td>
             <td>{{ line.product_name || '—' }}</td>
             <td>{{ formatQty(line.quantity, line.unit) }}</td>
-            <td v-if="showPrices">{{ formatMoney(line.unit_price) }}/{{ line.unit || 'pc' }}</td>
-            <td v-if="showPrices">{{ formatMoney(lineAmount(line)) }}</td>
+            <td v-if="showPrices">{{ formatUnitPrice(line) }}</td>
+            <td v-if="showPrices">{{ formatLineAmount(line) }}</td>
           </tr>
           <tr v-if="!lines.length">
             <td :colspan="showPrices ? 5 : 3" class="empty">—</td>
@@ -33,10 +33,10 @@
         </tbody>
       </table>
       <div v-if="showPrices" class="totals">
-        <p><span>Subtotal / 小计:</span> {{ formatMoney(subtotal) }}</p>
+        <p><span>Subtotal / 小计:</span> {{ totalsReady ? formatMoney(subtotal) : '' }}</p>
         <p><span>HST (if applicable) / 税（如适用）:</span> {{ formatMoney(hst, true) }}</p>
         <p><span>Discount/折扣:</span> {{ discount ? formatMoney(discount) : '' }}</p>
-        <p class="grand"><span>Grand Total / 总计:</span> {{ formatMoney(grandTotal) }}</p>
+        <p class="grand"><span>Grand Total / 总计:</span> {{ totalsReady ? formatMoney(grandTotal) : '' }}</p>
       </div>
     </div>
 
@@ -64,19 +64,34 @@ function formatMoney(value, forceCents = false) {
   return `$${text}`
 }
 
+function quantityMissing(quantity) {
+  return quantity === '' || quantity == null
+}
+
 function formatQty(quantity, unit) {
+  if (quantityMissing(quantity)) return ''
   const number = Number(quantity)
-  const text = Number.isFinite(number)
-    ? String(Math.round(number * 100) / 100).replace(/\.0+$/, '').replace(/(\.\d)0$/, '$1')
-    : ''
+  if (!Number.isFinite(number)) return ''
+  const text = String(Math.round(number * 100) / 100).replace(/\.0+$/, '').replace(/(\.\d)0$/, '$1')
   return `${text}${unit || ''}`
 }
 
 function lineAmount(line) {
+  if (quantityMissing(line.quantity)) return 0
   const quantity = Number(line.quantity)
   const price = Number(line.unit_price)
   if (!Number.isFinite(quantity) || !Number.isFinite(price)) return 0
   return Math.round(quantity * price * 100) / 100
+}
+
+function formatUnitPrice(line) {
+  if (line.unit_price === '' || line.unit_price == null) return ''
+  return `${formatMoney(line.unit_price)}/${line.unit || 'pc'}`
+}
+
+function formatLineAmount(line) {
+  if (quantityMissing(line.quantity)) return ''
+  return formatMoney(lineAmount(line))
 }
 
 function formatInvoiceDate(iso) {
@@ -105,6 +120,9 @@ export default {
     return { logo, supplierName: SUPPLIER_NAME }
   },
   computed: {
+    totalsReady() {
+      return this.lines.every((line) => !quantityMissing(line.quantity))
+    },
     subtotal() {
       return this.lines.reduce((sum, line) => sum + lineAmount(line), 0)
     },
@@ -117,6 +135,8 @@ export default {
   methods: {
     formatMoney,
     formatQty,
+    formatUnitPrice,
+    formatLineAmount,
     formatInvoiceDate,
     lineAmount
   }

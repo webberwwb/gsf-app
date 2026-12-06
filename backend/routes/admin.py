@@ -14,6 +14,7 @@ from models.sdr import SDR, CommissionRule, CommissionRecord, CommissionExcluded
 from models.customer_feedback import CustomerFeedback, FeedbackContext, FeedbackOutcome
 from models.work_document import WorkDocument, ActionItem
 from models.base import utc_now, est_now
+from utils.search_text import compact_like
 from utils.sales_stats import (
     update_product_sales_stats,
     get_product_sales_by_date_range,
@@ -87,6 +88,7 @@ from utils.order_audit import (
     active_items_for_order,
     apply_item_sources_from_request,
     build_order_audit_trail,
+    fulfillment_snapshot,
     item_snapshot,
     record_order_audit,
 )
@@ -215,16 +217,24 @@ def upload_image():
     if file.filename == '':
         return jsonify({'error': 'No file selected'}), 400
     
-    # Validate file type
-    allowed_extensions = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
+    # iPhone camera files are often JPEG bytes named image.heic, or have no extension.
+    allowed_extensions = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', ''}
     file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
     if file_ext not in allowed_extensions:
-        return jsonify({'error': f'Invalid file type. Allowed: {", ".join(allowed_extensions)}'}), 400
+        return jsonify({'error': f'Invalid file type. Allowed: {", ".join(sorted(ext for ext in allowed_extensions if ext))}'}), 400
+
+    current_app.logger.info(
+        'upload-image start user=%s filename=%s content_type=%s bytes=%s',
+        user_id, file.filename, file.mimetype, request.content_length,
+    )
     
     try:
-        # Read and validate image
+        # Read and validate image. JPEG draft drops resolution before the
+        # full decode so a phone photo cannot exhaust the 512MB instance.
         image_data = file.read()
         image = Image.open(io.BytesIO(image_data))
+        if image.format == 'JPEG':
+            image.draft('RGB', (1600, 1600))
         # iPhone JPEGs keep the sensor pixels and store rotation in EXIF.
         # Re-saving drops that tag, so apply it to the pixels first.
         image = ImageOps.exif_transpose(image)
@@ -237,15 +247,17 @@ def upload_image():
             rgb_image.paste(image, mask=image.split()[-1] if image.mode in ('RGBA', 'LA') else None)
             image = rgb_image
         
-        # Resize if too large (max 2000x2000)
-        max_size = 2000
+        # Resize if too large. Delivery shots only need to show the door.
+        folder_hint = (request.form.get('folder') or 'products').strip().lower()
+        max_size = 1600 if folder_hint == 'deliveries' else 2000
         if image.width > max_size or image.height > max_size:
             image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
         
-        # Convert to bytes
+        # Convert to bytes. optimize=True holds a second full copy and is
+        # what pushes a phone photo over the instance memory limit.
         output = io.BytesIO()
-        format = 'JPEG' if file_ext in ('jpg', 'jpeg') else 'PNG'
-        image.save(output, format=format, quality=85, optimize=True)
+        format = 'JPEG' if file_ext in ('jpg', 'jpeg', 'heic', 'heif', '') else 'PNG'
+        image.save(output, format=format, quality=80, optimize=False)
         image_data = output.getvalue()
         
         # Generate unique filename
@@ -280,7 +292,11 @@ def upload_image():
         }), 200
         
     except Exception as e:
-        current_app.logger.error(f'Error uploading image: {e}', exc_info=True)
+        current_app.logger.error(
+            'Error uploading image filename=%s content_type=%s bytes=%s: %s',
+            file.filename, file.mimetype, request.content_length, e,
+            exc_info=True,
+        )
         return jsonify({
             'error': 'Failed to upload image',
             'message': str(e)
@@ -533,7 +549,7 @@ def update_product_sort_orders():
 
 @admin_bp.route('/product-categories', methods=['GET'])
 def get_product_categories():
-    """Get all product categories"""
+    """List product categories. Query: search (category name), sort."""
     user_id, error_response, status_code = require_admin_auth()
     if error_response:
         return error_response, status_code
@@ -541,9 +557,12 @@ def get_product_categories():
     try:
         # Get query parameters
         sort = request.args.get('sort', 'custom')  # 'custom' or 'name'
+        search = request.args.get('search', '').strip()
         
         # Build query
         query = ProductCategory.query
+        if search:
+            query = query.filter(compact_like(ProductCategory.name, search))
         
         # Apply sorting
         if sort == 'name':
@@ -715,7 +734,7 @@ def update_category_sort_orders():
 
 @admin_bp.route('/users', methods=['GET'])
 def get_users():
-    """Get all users"""
+    """List users. Query: search (phone, nickname, email, wechat, wechat nickname, recipient), status, role."""
     user_id, error_response, status_code = require_admin_auth()
     if error_response:
         return error_response, status_code
@@ -743,12 +762,15 @@ def get_users():
         
         # Apply search filter
         if search:
-            search_term = f'%{search}%'
             search_conds = [
-                User.phone.like(search_term),
-                User.nickname.like(search_term),
-                User.email.like(search_term),
-                User.wechat.like(search_term),
+                compact_like(User.phone, search),
+                compact_like(User.nickname, search),
+                compact_like(User.email, search),
+                compact_like(User.wechat, search),
+                compact_like(User.wechat_nickname, search),
+                User.id.in_(
+                    db.session.query(Address.user_id).filter(compact_like(Address.recipient_name, search))
+                ),
             ]
             if search.isdigit():
                 try:
@@ -1302,7 +1324,7 @@ def remove_user_role(user_id, role_name):
 # Group Deal Management
 @admin_bp.route('/group-deals', methods=['GET'])
 def get_group_deals():
-    """Get all group deals"""
+    """List group deals. Query: search (title or description), status, include_products, page, per_page."""
     user_id, error_response, status_code = require_admin_auth(allow_fulfillment=True)
     if error_response:
         return error_response, status_code
@@ -1312,9 +1334,15 @@ def get_group_deals():
         page = request.args.get('page', 1, type=int)
         per_page = request.args.get('per_page', 50, type=int)
         status_filter = request.args.get('status', '').strip()
+        search = request.args.get('search', '').strip()
         
         # Build query - filter out soft-deleted deals
         query = GroupDeal.query.filter(GroupDeal.deleted_at.is_(None))
+        if search:
+            query = query.filter(or_(
+                compact_like(GroupDeal.title, search),
+                compact_like(GroupDeal.description, search),
+            ))
 
         actor = User.query.get(user_id)
         if fulfillment_service.is_fulfillment_only(actor):
@@ -1753,7 +1781,7 @@ def delete_group_deal(deal_id):
 
 @admin_bp.route('/products', methods=['GET'])
 def get_admin_products():
-    """Get all products with optional sales stats and sorting (admin only)"""
+    """List products. Query: search (product or category name), category_id, is_active, sort, days."""
     user_id, error_response, status_code = require_admin_auth(allow_fulfillment=True)
     if error_response:
         return error_response, status_code
@@ -1762,9 +1790,23 @@ def get_admin_products():
         # Get query parameters
         sort_by = request.args.get('sort', 'custom')  # 'custom', 'created_at', 'popularity', 'name'
         days = request.args.get('days', 30, type=int)  # Days for popularity calculation
+        search = request.args.get('search', '').strip()
+        category_id = request.args.get('category_id', type=int)
+        active = request.args.get('is_active', '').strip().lower()
         
         # Catalog only. 下架 (is_active=False) stays; deleted products do not.
         query = Product.query.filter(Product.deleted_at.is_(None))
+        if category_id:
+            query = query.filter(Product.category_id == category_id)
+        if active in ('1', 'true', 'yes'):
+            query = query.filter(Product.is_active.is_(True))
+        elif active in ('0', 'false', 'no'):
+            query = query.filter(Product.is_active.is_(False))
+        if search:
+            query = query.outerjoin(ProductCategory, Product.category_id == ProductCategory.id).filter(or_(
+                compact_like(Product.name, search),
+                compact_like(ProductCategory.name, search),
+            ))
         
         # Apply sorting
         if sort_by == 'popularity':
@@ -2176,7 +2218,7 @@ def create_admin_order():
 # Orders Management
 @admin_bp.route('/orders', methods=['GET'])
 def get_admin_orders():
-    """Get all orders (admin only)"""
+    """List orders. Query: search (order number, phone, nickname, wechat, recipient), group_deal_id, status, payment_status, payment_method, delivery_method, user_source."""
     user_id, error_response, status_code = require_admin_auth(allow_fulfillment=True)
     if error_response:
         return error_response, status_code
@@ -2205,15 +2247,20 @@ def get_admin_orders():
             joinedload(Order.group_deal),
         ).join(
             User, Order.user_id == User.id
+        ).outerjoin(
+            Address, Order.address_id == Address.id
         ).filter(Order.deleted_at.is_(None))
         
-        # Apply search filter (order number or phone)
+        # Apply search filter
         if search:
-            search_term = f'%{search}%'
             query = query.filter(
                 db.or_(
-                    Order.order_number.like(search_term),
-                    User.phone.like(search_term)
+                    compact_like(Order.order_number, search),
+                    compact_like(User.phone, search),
+                    compact_like(User.nickname, search),
+                    compact_like(User.wechat, search),
+                    compact_like(User.wechat_nickname, search),
+                    compact_like(Address.recipient_name, search),
                 )
             )
         
@@ -2513,6 +2560,8 @@ def update_order_status(order_id):
                 # Continue with status change even if stock restoration fails
         
         order.status = status
+        if status in (OrderStatus.DELIVERED.value, OrderStatus.COMPLETED.value):
+            fulfillment_service.credit_self_delivery_fee(order, acting_user)
         
         # For pickup orders with cash payment: auto-mark as paid when completing
         if (status == OrderStatus.COMPLETED.value and 
@@ -2642,6 +2691,7 @@ def bulk_update_order_status():
             }), 200
         
         from utils.order_payment import delivery_ship_blocked
+        acting_user = User.query.get(user_id)
         updated_count = 0
         skipped_unpaid_delivery = 0
         for order in orders:
@@ -2650,6 +2700,8 @@ def bulk_update_order_status():
                 continue
             old_status = order.status
             order.status = new_status
+            if new_status in (OrderStatus.DELIVERED.value, OrderStatus.COMPLETED.value):
+                fulfillment_service.credit_self_delivery_fee(order, acting_user)
             order.updated_at = utc_now()
             referral_service.on_order_first_completed(order, old_status)
             if new_status == OrderStatus.COMPLETED.value and order.payment_status == PaymentStatus.PAID.value:
@@ -3255,22 +3307,11 @@ def delete_order(order_id):
     if error_response:
         return error_response, status_code
     
+    from services.order_delete import soft_delete_order
+
     try:
         order = Order.query.filter(Order.id == order_id, Order.deleted_at.is_(None)).first_or_404()
-        
-        # Restore stock if order is not already cancelled (cancelled orders already had stock restored)
-        # Only restore stock for orders that were actually reserving stock
-        if order.status != OrderStatus.CANCELLED.value:
-            items_to_restore = [{'product_id': item.product_id, 'quantity': item.quantity} for item in order.items]
-            try:
-                restore_stock(order.group_deal_id, items_to_restore)
-                current_app.logger.info(f'Restored stock for deleted order {order_id} (order_number: {order.order_number})')
-            except Exception as e:
-                current_app.logger.error(f'Failed to restore stock when deleting order {order_id}: {e}')
-                # Continue with deletion even if stock restoration fails
-        
-        # Soft delete: set deleted_at timestamp
-        order.deleted_at = utc_now()
+        soft_delete_order(order)
         db.session.commit()
         
         current_app.logger.info(f'Admin soft-deleted order {order_id} (order_number: {order.order_number})')
@@ -3398,149 +3439,30 @@ def merge_orders():
     if error_response:
         return error_response, status_code
     
-    order_ids = validated_data['order_ids']
-    keep_payment_method = validated_data.get('keep_payment_method')
-    keep_delivery_method = validated_data.get('keep_delivery_method')
-    keep_address_id = validated_data.get('keep_address_id')
-    keep_pickup_location = validated_data.get('keep_pickup_location')
-    keep_notes = validated_data.get('keep_notes')
-    notes_action = validated_data.get('notes_action', 'combine')
-    
+    from services.order_merge import MergeError, perform_merge
+
     try:
-        # Fetch all orders
-        orders = Order.query.filter(
-            Order.id.in_(order_ids),
-            Order.deleted_at.is_(None)
-        ).all()
-        
-        if len(orders) < 2:
-            return jsonify({'error': 'At least 2 orders are required to merge'}), 400
-        
-        if len(orders) != len(order_ids):
-            return jsonify({'error': 'Some orders not found or already deleted'}), 404
-        
-        # Validate all orders belong to the same user
-        user_ids = {order.user_id for order in orders}
-        if len(user_ids) > 1:
-            return jsonify({'error': 'Cannot merge orders from different users'}), 400
-        
-        # Validate all orders are from the same group deal
-        group_deal_ids = {order.group_deal_id for order in orders}
-        if len(group_deal_ids) > 1:
-            return jsonify({'error': 'Cannot merge orders from different group deals'}), 400
-        
-        # Check if any order is cancelled or completed
-        statuses = {order.status for order in orders}
-        if OrderStatus.CANCELLED.value in statuses:
-            return jsonify({'error': 'Cannot merge cancelled orders'}), 400
-        if any(order_money_locked(order) for order in orders):
-            return jsonify({'error': '已付款、已完成或已取消的订单不能合并'}), 400
-        
-        # Sort orders by creation date (earliest first will be the main order)
-        orders.sort(key=lambda x: x.created_at)
-        main_order = orders[0]
-        orders_to_merge = orders[1:]
-        
-        merge_time = utc_now()
-        main_items_before = [
-            item_snapshot(i, main_order.order_number)
-            for i in active_items_for_order(main_order.id)
-        ]
-        lines_to_copy = []
-        for order in orders:
-            for item in OrderItem.query.filter(
-                OrderItem.order_id == order.id,
-                OrderItem.active(),
-            ).all():
-                lines_to_copy.append((order, item))
-
-        OrderItem.soft_delete_for_order(main_order.id, db.session)
-        line_copies = []
-        new_items = []
-        for source_order, source_item in lines_to_copy:
-            new_item = OrderItem(
-                order_id=main_order.id,
-                **order_item_fields_for_merge(source_item),
-            )
-            db.session.add(new_item)
-            new_items.append(new_item)
-            line_copies.append({
-                'source_order_id': source_order.id,
-                'source_order_number': source_order.order_number,
-                'source_item_id': source_item.id,
-                'source_snapshot': item_snapshot(source_item, source_order.order_number),
-            })
-        db.session.flush()
-        for entry, new_item in zip(line_copies, new_items):
-            entry['new_item_id'] = new_item.id
-            entry['new_snapshot'] = item_snapshot(new_item, main_order.order_number)
-        
-        # Update main order attributes based on admin's choices
-        if keep_payment_method:
-            main_order.payment_method = keep_payment_method
-        
-        if keep_delivery_method:
-            main_order.delivery_method = keep_delivery_method
-        
-        if keep_address_id:
-            main_order.address_id = keep_address_id
-        elif keep_delivery_method == 'pickup':
-            main_order.address_id = None
-        
-        if keep_pickup_location:
-            main_order.pickup_location = keep_pickup_location
-        elif keep_delivery_method == 'delivery':
-            main_order.pickup_location = None
-        
-        if notes_action == 'clear':
-            main_order.notes = None
-        elif notes_action == 'replace' and keep_notes is not None and str(keep_notes).strip():
-            main_order.notes = str(keep_notes).strip()
-        else:
-            main_order.notes = combine_order_notes(orders)
-
-        db.session.flush()
-        sync_order_pricing(main_order)
-        main_order.updated_at = utc_now()
-
-        # Soft delete source orders and link to survivor
-        for order in orders_to_merge:
-            order.deleted_at = merge_time
-            order.merged_into_order_id = main_order.id
-            order.merged_at = merge_time
-
-        record_order_audit(
-            main_order.id,
-            EVENT_MERGE,
-            {
-                'main_order_id': main_order.id,
-                'main_order_number': main_order.order_number,
-                'source_order_ids': [o.id for o in orders],
-                'merged_away_order_ids': [o.id for o in orders_to_merge],
-                'notes_action': notes_action,
-                'main_items_before': main_items_before,
-                'line_copies': line_copies,
-            },
-            actor_user_id=admin_user_id,
+        result = perform_merge(
+            validated_data['order_ids'],
+            admin_user_id,
+            keep_payment_method=validated_data.get('keep_payment_method'),
+            keep_delivery_method=validated_data.get('keep_delivery_method'),
+            keep_address_id=validated_data.get('keep_address_id'),
+            keep_pickup_location=validated_data.get('keep_pickup_location'),
+            keep_notes=validated_data.get('keep_notes'),
+            notes_action=validated_data.get('notes_action', 'combine'),
         )
-
         db.session.commit()
-        
-        # Log the merge
-        merged_order_ids = [order.id for order in orders_to_merge]
-        current_app.logger.info(
-            f'Admin merged orders {merged_order_ids} into order {main_order.id} '
-            f'for user {main_order.user_id}'
-        )
-        
-        # Return the merged order with full details
+        main_order = result['main_order']
         return jsonify({
             'message': 'Orders merged successfully',
             'merged_order': _build_admin_order_dict(main_order),
-            'deleted_order_ids': merged_order_ids,
+            'deleted_order_ids': result['deleted_order_ids'],
             'audit_trail': build_order_audit_trail(main_order.id),
         }), 200
-        
+    except MergeError as e:
+        db.session.rollback()
+        return jsonify({'error': e.message}), e.status_code
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f'Error merging orders: {e}', exc_info=True)
@@ -3633,7 +3555,7 @@ def update_group_deal_status(deal_id):
 # Supplier Management
 @admin_bp.route('/suppliers', methods=['GET'])
 def get_suppliers():
-    """Get all suppliers"""
+    """List suppliers. Query: search (name, contact, phone, email), status (active or inactive)."""
     user_id, error_response, status_code = require_admin_auth()
     if error_response:
         return error_response, status_code
@@ -3650,13 +3572,12 @@ def get_suppliers():
         
         # Apply search filter
         if search:
-            search_term = f'%{search}%'
             query = query.filter(
                 db.or_(
-                    Supplier.name.like(search_term),
-                    Supplier.contact_person.like(search_term),
-                    Supplier.phone.like(search_term),
-                    Supplier.email.like(search_term)
+                    compact_like(Supplier.name, search),
+                    compact_like(Supplier.contact_person, search),
+                    compact_like(Supplier.phone, search),
+                    compact_like(Supplier.email, search),
                 )
             )
         

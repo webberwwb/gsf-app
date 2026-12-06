@@ -28,6 +28,17 @@ To copy Stripe values from local `backend/.env` into Secret Manager (values are 
 
 ### Deployment Scripts
 
+All deployment scripts restore 100% traffic to `LATEST` and verify that the newest
+ready revision is serving requests. They fail if traffic remains pinned or the
+new revision is not ready. This prevents a previous incident rollback from
+silently keeping later deployments on old code.
+
+To restore and verify routing manually from the repo root:
+
+```bash
+bash scripts/ensure-latest-traffic.sh gsf-app-backend us-central1 focused-mote-477703-f0
+```
+
 #### Deploy All Services
 ```bash
 ./deploy-all.sh
@@ -51,6 +62,8 @@ Deploys frontend and updates backend's APP_VERSION environment variable.
 cd admin
 gcloud builds submit --tag gcr.io/focused-mote-477703-f0/gsf-app-admin
 gcloud run deploy gsf-app-admin --image gcr.io/focused-mote-477703-f0/gsf-app-admin:latest --region us-central1
+cd ..
+bash scripts/ensure-latest-traffic.sh gsf-app-admin us-central1 focused-mote-477703-f0
 ```
 
 ### Updating Secrets

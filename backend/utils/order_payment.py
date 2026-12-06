@@ -29,6 +29,8 @@ def maybe_complete_order(order):
         if not order_was_delivered(order):
             return False
     order.status = OrderStatus.COMPLETED.value
+    from services import fulfillment_service
+    fulfillment_service.credit_self_delivery_fee(order)
     return True
 
 

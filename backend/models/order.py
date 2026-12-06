@@ -74,6 +74,10 @@ class Order(BaseModel):
     delivered_at = db.Column(db.DateTime, nullable=True)
     third_party_note = db.Column(db.String(255), nullable=True)
     delivery_fee_earned = db.Column(Numeric(10, 2), nullable=True)
+    # Fee kept off this order's own deal (already invoiced) and owed on a later deal.
+    driver_fee_carry_deal_id = db.Column(db.Integer, nullable=True, index=True)
+    driver_fee_carry_amount = db.Column(Numeric(10, 2), nullable=True)
+    driver_fee_carry_note = db.Column(db.String(255), nullable=True)
     # Set only when the driver taps 确认收款. Not inferred from payment_status.
     cash_collected_on_delivery = db.Column(Numeric(10, 2), nullable=True)
 

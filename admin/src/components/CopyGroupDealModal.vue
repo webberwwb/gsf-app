@@ -297,12 +297,10 @@ export default {
   margin: 0 0 var(--md-spacing-xs);
   font-size: var(--md-label-size);
   color: var(--md-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
 }
 
 .deal-meta {

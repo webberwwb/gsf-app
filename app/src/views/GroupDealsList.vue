@@ -40,10 +40,6 @@
         <p v-if="deal.description" class="deal-card-description">{{ deal.description }}</p>
         <div class="deal-card-dates">
           <div class="date-row">
-            <span class="date-label">开团</span>
-            <span class="date-value">{{ formatDateTime(deal.order_start_date) }}</span>
-          </div>
-          <div class="date-row">
             <span class="date-label">截单</span>
             <span class="date-value">{{ formatDateTime(deal.order_end_date) }}</span>
           </div>
@@ -327,10 +323,9 @@ export default {
   color: var(--md-on-surface-variant);
   margin: 0 0 var(--md-spacing-md);
   line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
 }
 
 .deal-card-dates {

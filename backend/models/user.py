@@ -149,6 +149,7 @@ class User(BaseModel):
             'stripe_card_last4': self.stripe_card_last4,
             'has_delivery_consent': self.has_delivery_consent,
             'wechat': self.wechat,
+            'wechat_nickname': self.wechat_nickname,
             'user_source': self.user_source or 'default',
             'is_active': self.is_active,
             'is_admin': self.is_admin,
