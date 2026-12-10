@@ -29,7 +29,7 @@
         pin-on-ios
       />
       <section
-        v-for="(section, sectionIndex) in productSections"
+        v-for="section in productSections"
         :key="section.id"
         class="products-section"
         :class="{ 'specials-section': section.special }"
@@ -54,20 +54,18 @@
         </div>
         <div v-else class="products-grid">
           <div
-            v-for="(product, productIndex) in section.products"
+            v-for="product in section.products"
             :key="section.id + '-' + product.id"
             class="product-card browse-only"
             :class="{ 'is-special': !!product.is_discount }"
             @click="openProductModal(product)"
           >
             <div class="product-image">
-              <img
+              <ProductThumb
                 v-if="getProductImage(product)"
+                :key="getProductImage(product)"
                 :src="getProductImage(product)"
                 :alt="product.name"
-                decoding="async"
-                :loading="isEagerImage(sectionIndex, productIndex) ? 'eager' : 'lazy'"
-                :fetchpriority="isEagerImage(sectionIndex, productIndex) ? 'high' : 'auto'"
               />
               <div v-else class="image-placeholder">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -148,6 +146,7 @@ import ProductDetailModal from '../components/ProductDetailModal.vue'
 import CategoryTabs from '../components/CategoryTabs.vue'
 import RecipeProductEntry from '../components/RecipeProductEntry.vue'
 import RecipeBrowserModal from '../components/RecipeBrowserModal.vue'
+import ProductThumb from '../components/ProductThumb.vue'
 import { formatMoneyRangeDisplay, formatMoney, formatProductCompareAt, formatProductPriceRange, getProductPaidAmount, isProductOnSale } from '../utils/productPriceDisplay'
 import { useFeatureStore } from '../stores/features'
 
@@ -155,6 +154,7 @@ export default {
   name: 'Home',
   components: {
     ProductDetailModal,
+    ProductThumb,
     CategoryTabs,
     RecipeProductEntry,
     RecipeBrowserModal
@@ -464,14 +464,6 @@ export default {
     getProductImage(product) {
       if (!product) return null
       return product.image_thumb || (product.images && product.images[0]) || product.image || null
-    },
-    isEagerImage(sectionIndex, productIndex) {
-      let index = productIndex
-      const sections = this.productSections || []
-      for (let i = 0; i < sectionIndex; i += 1) {
-        index += (sections[i].products || []).length
-      }
-      return index < 8
     }
   }
 }
@@ -629,14 +621,11 @@ export default {
   background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.02));
 }
 
-.product-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.product-image .product-thumb {
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.product-card:hover .product-image img {
+.product-card:hover .product-image .product-thumb {
   transform: scale(1.05);
 }
 

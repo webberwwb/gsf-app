@@ -17,18 +17,16 @@
       </div>
       <div v-else class="favorites-list">
         <div
-          v-for="(item, itemIndex) in favorites"
+          v-for="item in favorites"
           :key="item.id"
           class="favorite-item"
         >
           <div class="item-image">
-            <img
+            <ProductThumb
               v-if="item.image_thumb || item.image"
+              :key="item.image_thumb || item.image"
               :src="item.image_thumb || item.image"
               :alt="item.name"
-              decoding="async"
-              :loading="itemIndex < 8 ? 'eager' : 'lazy'"
-              :fetchpriority="itemIndex < 8 ? 'high' : 'auto'"
             />
             <div v-else class="image-placeholder">
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -61,9 +59,11 @@ import { useModal } from '../composables/useModal'
 import { useFavoritesStore } from '../stores/favorites'
 import { useCartStore } from '../stores/cart'
 import { formatProductCompareAt } from '../utils/productPriceDisplay'
+import ProductThumb from '../components/ProductThumb.vue'
 
 export default {
   name: 'Favorites',
+  components: { ProductThumb },
   setup() {
     const { success } = useModal()
     const favoritesStore = useFavoritesStore()
@@ -210,12 +210,6 @@ export default {
   justify-content: center;
   overflow: hidden;
   flex-shrink: 0;
-}
-
-.item-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .image-placeholder {

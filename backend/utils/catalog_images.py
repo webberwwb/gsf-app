@@ -5,7 +5,9 @@ from utils.image_urls import thumbnail_object_name
 
 THUMB_EDGE = 320
 THUMB_QUALITY = 75
-CACHE_CONTROL = 'public, max-age=31536000, immutable'
+# Revalidate rather than pin for a year. A home-screen web app that caches the
+# wrong body under one of these URLs would otherwise show it until next year.
+CACHE_CONTROL = 'public, max-age=0, must-revalidate'
 
 try:
     from PIL import Image, ImageOps

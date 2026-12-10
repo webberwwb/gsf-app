@@ -125,6 +125,21 @@ assets, and carry a `VERSION` constant bumped by `admin/update-version.sh` and
 `app/update-version.sh`. `CACHE_NAME` derives from it, so bumping the version is
 what evicts old caches on activate.
 
+Do not cache image responses in the service worker, and do not `respondWith`
+an image fetch. On an iOS home-screen web app, parallel image caching has
+painted one product's photo on another product. Product photos are loaded by
+the browser straight from Cloud Storage. Their URLs carry `?v=`
+(`CATALOG_CACHE_VERSION` in `backend/utils/image_urls.py`) and the objects are
+`max-age=0, must-revalidate`, because an immutable year-long cache is what
+makes a mismatched photo stick on the installed app. Bump `CATALOG_CACHE_VERSION`
+when phones must drop catalog bytes they already stored.
+
+Product photos in lists render through `app/src/components/ProductThumb.vue`
+as a CSS background image, not an `<img>`. On iPhones, image-heavy lists have
+shown another product's photo in a card whose `src` and data were correct (a
+lamb rack card showing the mushroom photo). Keep new product lists on
+`ProductThumb`.
+
 Installed web apps can resume a suspended session for a long time, so after a
 deploy a user may need to fully swipe the app closed and relaunch before new JS
 loads. `UpdatePrompt.vue` surfaces the in-app update notification.

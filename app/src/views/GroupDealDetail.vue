@@ -113,7 +113,7 @@
         </div>
         <div v-else class="products-list">
           <div
-            v-for="(group, groupIndex) in groupedProducts"
+            v-for="group in groupedProducts"
             :key="group.category?.id || 'uncategorized'"
             class="product-group"
             :class="{ 'discount-group': group.isDiscountGroup }"
@@ -143,7 +143,7 @@
             
             <!-- Products in this category -->
             <div
-              v-for="(product, productIndex) in group.products"
+              v-for="product in group.products"
               :key="product.id"
               class="product-item"
               :data-category-id="product.category_id"
@@ -151,13 +151,11 @@
               :class="{ 'recipe-highlight': String(highlightId) === String(product.id) }"
             >
             <div class="product-image" @click="openProductModal(product)">
-              <img
+              <ProductThumb
                 v-if="getProductImage(product)"
+                :key="getProductImage(product)"
                 :src="getProductImage(product)"
                 :alt="product.name"
-                decoding="async"
-                :loading="isEagerImage(groupIndex, productIndex) ? 'eager' : 'lazy'"
-                :fetchpriority="isEagerImage(groupIndex, productIndex) ? 'high' : 'auto'"
               />
               <div v-else class="image-placeholder">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -567,6 +565,7 @@ import Modal from '../components/Modal.vue'
 import ProductDetailsSection from '../components/ProductDetailsSection.vue'
 import { allVariantsSoldOut, variantDealStockLimit, variantStockMessage } from '../utils/variantStock'
 import CategoryTabs from '../components/CategoryTabs.vue'
+import ProductThumb from '../components/ProductThumb.vue'
 import {
   estimateLinePrice,
   estimateSelectionTotal,
@@ -601,6 +600,7 @@ export default {
   name: 'GroupDealDetail',
   components: {
     ProductDetailModal,
+    ProductThumb,
     RecipeProductEntry,
     RecipeBrowserModal,
     Modal,
@@ -1221,14 +1221,6 @@ export default {
       if (!product) return null
       return product.image_thumb || (product.images && product.images[0]) || product.image || null
     },
-    isEagerImage(groupIndex, productIndex) {
-      let index = productIndex
-      const groups = this.groupedProducts || []
-      for (let i = 0; i < groupIndex; i += 1) {
-        index += (groups[i].products || []).length
-      }
-      return index < 8
-    },
     togglePricingDetails(productId) {
       this.expandedPricing[productId] = !this.expandedPricing[productId]
     },
@@ -1756,12 +1748,6 @@ export default {
     width: 80px;
     height: 80px;
   }
-}
-
-.product-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .image-placeholder {

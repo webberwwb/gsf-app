@@ -51,11 +51,14 @@ def _client():
 
 
 def _ensure_cache(blob, dry_run):
-    if dry_run:
+    blob.reload()
+    if blob.cache_control == CACHE_CONTROL:
         return
-    if blob.cache_control != CACHE_CONTROL:
-        blob.cache_control = CACHE_CONTROL
-        blob.patch()
+    if dry_run:
+        print(f'would set cache on {blob.name}')
+        return
+    blob.cache_control = CACHE_CONTROL
+    blob.patch()
 
 
 def main():

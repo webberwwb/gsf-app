@@ -71,14 +71,12 @@
           </div>
 
           <div class="order-items">
-            <div v-for="(item, itemIndex) in order.items" :key="item.id" class="order-item">
+            <div v-for="item in order.items" :key="item.id" class="order-item">
               <div v-if="item.product && (item.product.image_thumb || item.product.image)" class="item-image">
-                <img
+                <ProductThumb
+                  :key="item.product.image_thumb || item.product.image"
                   :src="item.product.image_thumb || item.product.image"
                   :alt="item.product.name"
-                  decoding="async"
-                  :loading="itemIndex < 8 ? 'eager' : 'lazy'"
-                  :fetchpriority="itemIndex < 8 ? 'high' : 'auto'"
                 />
               </div>
               <div v-else class="item-image placeholder">
@@ -369,12 +367,13 @@ import {
   formatOrderMoney2
 } from '../utils/orderPricing'
 import OrderLineDisplay from '../components/OrderLineDisplay.vue'
+import ProductThumb from '../components/ProductThumb.vue'
 import { toOrderLineDisplay } from '../utils/orderItemPricing'
 import { customerPaymentDisplay, orderCardLabel } from '../utils/stripeCard'
 
 export default {
   name: 'Orders',
-  components: { OrderLineDisplay },
+  components: { OrderLineDisplay, ProductThumb },
   setup() {
     const { success, error } = useModal()
     const authStore = useAuthStore()
@@ -1082,12 +1081,6 @@ export default {
   overflow: hidden;
   flex-shrink: 0;
   background: var(--md-surface-variant);
-}
-
-.item-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .item-image.placeholder {

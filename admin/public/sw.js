@@ -1,7 +1,7 @@
 // Service Worker for Admin PWA with Version Management and iOS-specific fixes
 // UPDATE THIS VERSION NUMBER WHEN DEPLOYING NEW CHANGES
 // This version is automatically updated by update-version.sh script
-const VERSION = '2026.12.05.1652'
+const VERSION = '2026.12.09.1711'
 const CACHE_NAME = `gsf-admin-v${VERSION}`
 const urlsToCache = [
   '/',
@@ -54,6 +54,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   const url = new URL(event.request.url)
+
+  // Do not intercept images. Home-screen web apps on iOS have crossed the
+  // bodies of parallel image responses when this worker caches them, so a
+  // product card paints another product's photo. The browser loads these.
+  if (event.request.destination === 'image' ||
+      /\.(?:png|jpe?g|gif|webp|avif|svg|ico)$/i.test(url.pathname)) {
+    return
+  }
   
   // CRITICAL: Always use Network First for HTML files
   // This ensures we always get the latest index.html with correct asset references
@@ -120,8 +128,8 @@ self.addEventListener('fetch', (event) => {
     return
   }
   
-  // Cache First for static assets without hashes (images, icons, etc.)
-  // These don't change often and can be cached
+  // Cache first for other unhashed static files (fonts, the manifest).
+  // Images are excluded above.
   event.respondWith(
     caches.match(event.request)
       .then((response) => {

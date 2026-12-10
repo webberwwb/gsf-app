@@ -84,18 +84,16 @@
         </div>
         <div v-else class="products-list">
           <div
-            v-for="(product, productIndex) in deal.products"
+            v-for="product in deal.products"
             :key="product.id"
             class="product-item"
           >
             <div class="product-image" @click="openProductModal(product)">
-              <img
+              <ProductThumb
                 v-if="getProductImage(product)"
+                :key="getProductImage(product)"
                 :src="getProductImage(product)"
                 :alt="product.name"
-                decoding="async"
-                :loading="productIndex < 8 ? 'eager' : 'lazy'"
-                :fetchpriority="productIndex < 8 ? 'high' : 'auto'"
               />
               <div v-else class="image-placeholder">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -910,6 +908,7 @@ import OrderLineDisplay from '../components/OrderLineDisplay.vue'
 import CardSetupModal from '../components/CardSetupModal.vue'
 import DeliveryConsentModal from '../components/DeliveryConsentModal.vue'
 import DeliveryAgreementLink from '../components/DeliveryAgreementLink.vue'
+import ProductThumb from '../components/ProductThumb.vue'
 import deliveryConsentGate from '../mixins/deliveryConsentGate'
 import {
   estimateSelectionTotal,
@@ -950,6 +949,7 @@ export default {
   name: 'OrderDetail',
   components: {
     ProductDetailModal,
+    ProductThumb,
     ImageLightbox,
     Modal,
     ProductDetailsSection,
@@ -2586,12 +2586,6 @@ export default {
   overflow: hidden;
   background: var(--md-surface-variant);
   cursor: pointer;
-}
-
-.product-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .image-placeholder {

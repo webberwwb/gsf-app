@@ -1,7 +1,7 @@
 """Resize recipe photos and store them on public Cloud Storage.
 
 The full JPEG keeps its aspect ratio, capped at 960px. A 320px thumbnail is
-written beside it. Both objects are public and cached for a year.
+written beside it. Both objects are public and revalidated on each load.
 """
 import io
 import uuid
@@ -9,7 +9,7 @@ import uuid
 from flask import current_app
 
 from config import Config
-from utils.catalog_images import ensure_thumbnail
+from utils.catalog_images import CACHE_CONTROL, ensure_thumbnail
 from utils.image_urls import gcs_public_url
 
 MAX_EDGE = 960
@@ -119,7 +119,7 @@ def store_recipe_jpeg(jpeg_bytes):
     object_name = f'recipes/{uuid.uuid4()}.jpg'
     bucket = client.bucket(Config.GCS_CATALOG_BUCKET)
     blob = bucket.blob(object_name)
-    blob.cache_control = 'public, max-age=31536000, immutable'
+    blob.cache_control = CACHE_CONTROL
     blob.upload_from_string(jpeg_bytes, content_type='image/jpeg')
     ensure_thumbnail(bucket, object_name, jpeg_bytes)
     url = gcs_public_url(object_name)

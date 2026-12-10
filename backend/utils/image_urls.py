@@ -10,12 +10,19 @@ from config import Config
 _API_IMAGE_MARKER = '/api/images/'
 _GCS_HOST_MARKER = 'storage.googleapis.com/'
 _CATALOG_FOLDERS = ('products', 'recipes')
+# Bump when catalog bytes must bypass caches already on phones. iOS home-screen
+# apps keep an immutable response for the whole max-age, so a photo that was
+# stored under the wrong product stays there until the URL changes.
+CATALOG_CACHE_VERSION = '2'
 
 
 def gcs_public_url(object_name):
     base = (Config.GCS_PUBLIC_URL_BASE or '').rstrip('/')
     name = (object_name or '').lstrip('/')
-    return f'{base}/{name}'
+    url = f'{base}/{name}'
+    if is_catalog_object(name):
+        return f'{url}?v={CATALOG_CACHE_VERSION}'
+    return url
 
 
 def proxy_image_url(object_name):

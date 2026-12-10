@@ -29,7 +29,7 @@ from utils.deal_products import (
 )
 from utils.product_repurchase import compute_product_repurchase_rates
 from utils.date_helpers import normalize_date_start, normalize_date_end
-from utils.catalog_images import ensure_thumbnail
+from utils.catalog_images import CACHE_CONTROL, ensure_thumbnail
 from utils.image_urls import proxy_image_url, public_image_url
 from utils.commission import (
     calculate_commission_for_group_deal,
@@ -277,7 +277,10 @@ def upload_image():
         
         # Set content type
         content_type = f'image/{format.lower()}'
-        blob.cache_control = f'public, max-age={365 * 24 * 3600}'
+        blob.cache_control = (
+            CACHE_CONTROL if folder == 'products'
+            else f'public, max-age={365 * 24 * 3600}'
+        )
         blob.upload_from_string(image_data, content_type=content_type)
         if folder == 'products':
             ensure_thumbnail(bucket, filename, image_data)

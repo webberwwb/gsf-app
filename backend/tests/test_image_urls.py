@@ -1,4 +1,5 @@
 from utils.image_urls import (
+    CATALOG_CACHE_VERSION,
     gcs_public_url,
     image_object_name,
     proxy_image_url,
@@ -9,10 +10,15 @@ from utils.image_urls import (
 )
 
 
-def test_gcs_public_url():
-    assert gcs_public_url('products/abc.jpeg') == (
-        'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.jpeg'
+def _catalog(path):
+    return (
+        f'https://storage.googleapis.com/gsf-app-catalog-images/{path}'
+        f'?v={CATALOG_CACHE_VERSION}'
     )
+
+
+def test_gcs_public_url():
+    assert gcs_public_url('products/abc.jpeg') == _catalog('products/abc.jpeg')
 
 
 def test_proxy_image_url():
@@ -24,10 +30,10 @@ def test_proxy_image_url():
 def test_catalog_urls_point_at_cloud_storage():
     assert public_image_url(
         'https://backend.grainstoryfarm.ca/api/images/products/abc.jpeg'
-    ) == 'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.jpeg'
+    ) == _catalog('products/abc.jpeg')
     assert public_image_url(
         'https://storage.googleapis.com/gsf-app-catalog-images/recipes/abc.jpg'
-    ) == 'https://storage.googleapis.com/gsf-app-catalog-images/recipes/abc.jpg'
+    ) == _catalog('recipes/abc.jpg')
 
 
 def test_delivery_urls_stay_on_the_proxy():
@@ -44,18 +50,14 @@ def test_strips_signed_query_string():
         'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.jpeg'
         '?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=deadbeef'
     )
-    assert public_image_url(signed) == (
-        'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.jpeg'
-    )
+    assert public_image_url(signed) == _catalog('products/abc.jpeg')
 
 
 def test_rewrites_relative_and_localhost():
-    assert public_image_url('/api/images/products/abc.png') == (
-        'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.png'
-    )
+    assert public_image_url('/api/images/products/abc.png') == _catalog('products/abc.png')
     assert public_image_url(
         'http://localhost:5000/api/images/products/abc.png'
-    ) == 'https://storage.googleapis.com/gsf-app-catalog-images/products/abc.png'
+    ) == _catalog('products/abc.png')
 
 
 def test_leaves_other_urls_alone():
@@ -82,7 +84,7 @@ def test_thumbnail_object_name():
 def test_thumbnail_url():
     assert thumbnail_url(
         'https://backend.grainstoryfarm.ca/api/images/products/abc.jpeg'
-    ) == 'https://storage.googleapis.com/gsf-app-catalog-images/products/thumbs/abc.jpg'
+    ) == _catalog('products/thumbs/abc.jpg')
 
 
 def test_public_image_urls():
@@ -90,6 +92,6 @@ def test_public_image_urls():
         'https://backend.grainstoryfarm.ca/api/images/products/a.jpeg',
         'https://storage.googleapis.com/gsf-app-catalog-images/products/b.jpeg',
     ]) == [
-        'https://storage.googleapis.com/gsf-app-catalog-images/products/a.jpeg',
-        'https://storage.googleapis.com/gsf-app-catalog-images/products/b.jpeg',
+        _catalog('products/a.jpeg'),
+        _catalog('products/b.jpeg'),
     ]
