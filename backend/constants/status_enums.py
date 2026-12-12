@@ -8,9 +8,10 @@ from enum import Enum
 class OrderStatus(str, Enum):
     """
     Order Status Enum
-    Workflow: submitted → confirmed → preparing → packing_complete → ready_for_pickup/out_for_delivery → delivered → completed
+    Workflow: draft → submitted → confirmed → preparing → packing_complete → ready_for_pickup/out_for_delivery → delivered → completed
     Can be cancelled at any stage
     """
+    DRAFT = 'draft'                   # 未提交订单 - Checkout started, not yet submitted
     SUBMITTED = 'submitted'           # 已提交订单 - User placed order, can edit/cancel
     CONFIRMED = 'confirmed'           # 已确认订单 - Order deadline passed, user cannot edit products but can edit pickup/payment
     PREPARING = 'preparing'           # 正在配货 - Admin started preparing
@@ -25,6 +26,7 @@ class OrderStatus(str, Enum):
     def get_label(cls, status):
         """Get Chinese label for status"""
         labels = {
+            cls.DRAFT: '未提交订单',
             cls.SUBMITTED: '已提交订单',
             cls.CONFIRMED: '已确认订单',
             cls.PREPARING: '正在配货',
@@ -58,8 +60,8 @@ class OrderStatus(str, Enum):
 
     @classmethod
     def can_user_edit_products(cls, status, group_deal=None, now=None):
-        """Product qty / variant / substitute — submitted and deal still open."""
-        if cls._status_value(status) != cls.SUBMITTED.value:
+        """Product qty / variant / substitute — draft/submitted and deal still open."""
+        if cls._status_value(status) not in (cls.DRAFT.value, cls.SUBMITTED.value):
             return False
         if group_deal is None:
             return True
@@ -73,11 +75,12 @@ class OrderStatus(str, Enum):
     @classmethod
     def is_cancellable_by_user(cls, status):
         """Check if user can cancel order in this status"""
-        return cls._status_value(status) == cls.SUBMITTED.value
+        return cls._status_value(status) in (cls.DRAFT.value, cls.SUBMITTED.value)
 
 
 # After the class so Enum does not treat this tuple as a member.
 OrderStatus.USER_SETTINGS_EDITABLE = (
+    OrderStatus.DRAFT.value,
     OrderStatus.SUBMITTED.value,
     OrderStatus.CONFIRMED.value,
     OrderStatus.PREPARING.value,

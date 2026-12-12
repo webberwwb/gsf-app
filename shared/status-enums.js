@@ -8,10 +8,11 @@
 
 /**
  * Order Status Enum
- * Workflow: submitted → confirmed → preparing → ready_for_pickup/out_for_delivery → delivered → completed
- * Can be cancelled at any stage
+ * Workflow: draft → submitted → confirmed → preparing → ready_for_pickup/out_for_delivery → delivered → completed
+ * Can be cancelled at draft/submitted (user) or any stage (admin)
  */
 export const OrderStatus = {
+  DRAFT: 'draft',                   // 未提交订单 - Checkout started, not yet submitted
   SUBMITTED: 'submitted',           // 已提交订单 - User placed order, can edit/cancel
   CONFIRMED: 'confirmed',           // 已确认订单 - Order deadline passed, user cannot edit products but can edit pickup/payment
   PREPARING: 'preparing',           // 正在配货 - Admin started preparing
@@ -24,6 +25,7 @@ export const OrderStatus = {
 }
 
 export const OrderStatusLabels = {
+  [OrderStatus.DRAFT]: '未提交订单',
   [OrderStatus.SUBMITTED]: '已提交订单',
   [OrderStatus.CONFIRMED]: '已确认订单',
   [OrderStatus.PREPARING]: '正在配货',
@@ -40,6 +42,7 @@ export function getOrderStatusLabel(status) {
 }
 
 export const USER_SETTINGS_EDITABLE_STATUSES = [
+  OrderStatus.DRAFT,
   OrderStatus.SUBMITTED,
   OrderStatus.CONFIRMED,
   OrderStatus.PREPARING
@@ -50,7 +53,7 @@ export function canUserEditSettings(status) {
 }
 
 export function canUserEditProducts(status, deal, now = new Date()) {
-  if (status !== OrderStatus.SUBMITTED) return false
+  if (status !== OrderStatus.SUBMITTED && status !== OrderStatus.DRAFT) return false
   if (!deal) return false
   if (deal.status === 'closed') return false
   if (deal.order_end_date && new Date(deal.order_end_date) < now) return false
@@ -62,7 +65,7 @@ export function isOrderEditableByUser(status) {
 }
 
 export function isOrderCancellableByUser(status) {
-  return status === OrderStatus.SUBMITTED
+  return status === OrderStatus.SUBMITTED || status === OrderStatus.DRAFT
 }
 
 export function isOrderPhysicallyDelivered(order) {

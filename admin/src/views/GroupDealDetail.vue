@@ -99,6 +99,16 @@
             <span class="date-value">{{ formatPickupDate(groupDeal.pickup_date) }}</span>
           </div>
         </div>
+
+        <div v-if="showDraftOrdersReminder" class="draft-orders-reminder">
+          <div class="draft-orders-reminder-text">
+            <strong>有 {{ draftOrdersCount }} 笔未提交订单</strong>
+            <span>不占库存、不计入成交。截单前可提醒顾客继续下单。</span>
+          </div>
+          <button type="button" class="draft-orders-reminder-btn" @click="focusDraftOrders">
+            查看未提交
+          </button>
+        </div>
       </div>
 
       <!-- Statistics Section -->
@@ -462,6 +472,18 @@
                 <input type="checkbox" v-model="showCompletedOrders" class="checkbox-input">
                 <span class="checkbox-text">显示已完成订单</span>
               </label>
+              <select v-model="statusFilter" class="source-filter-select">
+                <option value="">全部状态</option>
+                <option value="draft">未提交订单{{ draftOrdersCount ? ` (${draftOrdersCount})` : '' }}</option>
+                <option value="submitted">已提交订单</option>
+                <option value="confirmed">已确认订单</option>
+                <option value="preparing">正在配货</option>
+                <option value="packing_complete">配货完成</option>
+                <option value="ready_for_pickup">可以取货</option>
+                <option value="out_for_delivery">正在配送</option>
+                <option value="delivered">已送达</option>
+                <option value="completed">订单完成</option>
+              </select>
               <select v-model="weightFilter" class="source-filter-select">
                 <option value="">全部称重状态</option>
                 <option value="not_weighed">未称重</option>
@@ -732,6 +754,7 @@ export default {
       selectedProductFilters: [],
       searchQuery: '',
       showCompletedOrders: orderPrefs.showCompletedOrders,
+      statusFilter: '',
       weightFilter: orderPrefs.weightFilter,
       packingFilter: orderPrefs.packingFilter,
       notesFilter: orderPrefs.notesFilter,
@@ -884,6 +907,10 @@ export default {
         })
       }
 
+      if (this.statusFilter) {
+        orders = orders.filter((order) => order.status === this.statusFilter)
+      }
+
       // Filter by weight state
       if (this.weightFilter === 'not_weighed') {
         orders = orders.filter(order => orderHasMissingFinalWeight(order))
@@ -919,6 +946,7 @@ export default {
       return this.selectedProductFilters.length > 0
         || !!this.searchQuery?.trim()
         || !!this.userSourceFilter
+        || !!this.statusFilter
         || !!this.weightFilter
         || !!this.packingFilter
         || !!this.notesFilter
@@ -939,9 +967,27 @@ export default {
     pickupOrders() {
       return this.orders.filter(order => order.delivery_method === 'pickup')
     },
+    draftOrders() {
+      return (this.ordersStore.state.orders || []).filter((order) => order.status === 'draft')
+    },
+    draftOrdersCount() {
+      return this.draftOrders.length
+    },
+    dealStillOpenForOrders() {
+      if (!this.groupDeal) return false
+      if (!['draft', 'upcoming', 'active'].includes(this.groupDeal.status)) return false
+      if (!this.groupDeal.order_end_date) return true
+      const end = new Date(this.groupDeal.order_end_date)
+      return !Number.isNaN(end.getTime()) && end.getTime() > Date.now()
+    },
+    showDraftOrdersReminder() {
+      return this.dealStillOpenForOrders && this.draftOrdersCount > 0
+    },
     statistics() {
-      // Use all orders from store, not filtered ones
-      const allOrders = this.ordersStore.state.orders || []
+      // Submitted+ only — drafts are visible in the list but not 成交 stats
+      const allOrders = (this.ordersStore.state.orders || []).filter(
+        (order) => order.status !== 'draft'
+      )
       
       if (!allOrders || allOrders.length === 0) {
         return {
@@ -1500,9 +1546,16 @@ export default {
           return
         }
 
+        // Export submitted+ only (drafts are not 成交)
+        const exportOrders = this.orders.filter((order) => order.status !== 'draft')
+        if (exportOrders.length === 0) {
+          this.showError('没有可导出的已提交订单（未提交订单不导出）')
+          return
+        }
+
         // Get all unique products across all orders
         const allProducts = new Set()
-        this.orders.forEach(order => {
+        exportOrders.forEach(order => {
           if (order.items && order.items.length > 0) {
             order.items.forEach(item => {
               const productName = item.product?.name || 'Unknown'
@@ -1530,7 +1583,7 @@ export default {
         ]
 
         // Build CSV rows
-        const rows = this.orders.map(order => {
+        const rows = exportOrders.map(order => {
           // Get product quantities
           const productQuantities = {}
           if (order.items && order.items.length > 0) {
@@ -1632,6 +1685,15 @@ export default {
         console.error('Export orders error:', error)
       }
     },
+    focusDraftOrders() {
+      this.activeOrderTab = 'all'
+      this.statusFilter = 'draft'
+      this.showCompletedOrders = true
+      this.$nextTick(() => {
+        const el = this.$el?.querySelector?.('.order-tabs-container')
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
+    },
     async handleGroupDealStatusChange() {
       if (!this.groupDeal) return
       
@@ -1644,7 +1706,11 @@ export default {
       }
       
       const statusText = this.getStatusLabel(newStatus)
-      const confirmed = await this.confirm(`确认将团购状态改为 "${statusText}"?\n\n此操作将自动更新相关订单状态。`)
+      let confirmMsg = `确认将团购状态改为 "${statusText}"?\n\n此操作将自动更新相关订单状态。`
+      if (newStatus === 'closed' && this.draftOrdersCount > 0) {
+        confirmMsg += `\n\n提醒：当前还有 ${this.draftOrdersCount} 笔未提交订单。截单后顾客将无法继续提交；未提交订单不占库存、不计入成交。`
+      }
+      const confirmed = await this.confirm(confirmMsg)
       if (!confirmed) {
         // Revert the status change
         this.groupDeal.status = oldStatus
@@ -2236,6 +2302,7 @@ export default {
 
     getStatusText(status) {
       const statusMap = {
+        'draft': '未提交订单',
         'submitted': '已提交订单',
         'confirmed': '已确认订单',
         'preparing': '正在配货',
@@ -2606,6 +2673,48 @@ export default {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
+}
+
+.draft-orders-reminder {
+  margin-top: var(--md-spacing-md);
+  padding: 12px 14px;
+  border-radius: var(--md-radius-md);
+  background: #FFF8E1;
+  border: 1px solid #FFE082;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.draft-orders-reminder-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.875rem;
+  color: #8D6E00;
+  line-height: 1.4;
+}
+
+.draft-orders-reminder-text strong {
+  color: #F57F17;
+}
+
+.draft-orders-reminder-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: #F9A825;
+  color: #fff;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.draft-orders-reminder-btn:hover {
+  background: #F57F17;
 }
 
 .deal-dates {

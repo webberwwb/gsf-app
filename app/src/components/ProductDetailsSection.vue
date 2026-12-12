@@ -30,7 +30,7 @@
             <button
               type="button"
               class="vq-btn"
-              :disabled="disabled || row.qty === 0"
+              :disabled="disabled || row.soldOut || row.qty === 0"
               @click="changeRowQty(row, row.qty - 1)"
             >-</button>
             <input
@@ -38,14 +38,14 @@
               class="vq-input"
               min="0"
               :value="row.qty"
-              :disabled="disabled"
+              :disabled="disabled || row.soldOut"
               @input="changeRowQty(row, $event.target.value)"
             />
             <button
               type="button"
               class="vq-btn"
-              :class="{ 'at-limit': row.atLimit || atStockLimit }"
-              :disabled="disabled || row.atLimit || atStockLimit"
+              :class="{ 'at-limit': row.atLimit || atStockLimit || row.soldOut }"
+              :disabled="disabled || row.soldOut || row.atLimit || atStockLimit"
               @click="changeRowQty(row, row.qty + 1)"
             >+</button>
           </div>
@@ -257,9 +257,11 @@ export default {
     variantStockFields(variant) {
       const stockLimit = variantDealStockLimit({ variants: [variant] }, variant.id)
       const variantTotal = this.variantQty(variant.id)
+      const soldOut = stockLimit != null && stockLimit <= 0
       return {
         stockLimit,
-        stockLabel: stockLimit == null ? '' : (stockLimit === 0 ? '缺货' : `剩余 ${stockLimit}`),
+        soldOut,
+        stockLabel: stockLimit == null ? '' : (soldOut ? '缺货 · 不可选' : `剩余 ${stockLimit}`),
         atLimit: stockLimit != null && variantTotal >= stockLimit
       }
     },

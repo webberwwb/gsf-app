@@ -9,13 +9,19 @@ from utils.order_item_pricing import (
     recalculate_existing_item,
 )
 from utils.query_batch import products_by_ids
-from utils.stock_management import update_stock_after_order_modification
+from constants.status_enums import OrderStatus
+from utils.stock_management import (
+    check_and_reserve_stock,
+    update_stock_after_order_modification,
+)
 
 
 def apply_customer_item_delta(order, request_items, *, buyer_user_id):
     """Match request lines onto existing rows; insert/delete only the delta.
 
-    Returns (changed: bool, error: str|None). Stock is adjusted by net summed qty.
+    Returns (changed: bool, error: str|None). Stock is adjusted by net summed qty
+    for submitted orders. Draft / 未提交 orders do not occupy stock — only check
+    that the new selection fits currently available inventory.
     """
     if not request_items:
         return False, '请至少选择一个商品'
@@ -30,9 +36,12 @@ def apply_customer_item_delta(order, request_items, *, buyer_user_id):
     except ValueError as e:
         return False, str(e)
 
-    stock_ok, stock_err = update_stock_after_order_modification(
-        order.group_deal_id, existing, expanded
-    )
+    if order.status == OrderStatus.DRAFT.value:
+        stock_ok, stock_err = check_and_reserve_stock(order.group_deal_id, expanded)
+    else:
+        stock_ok, stock_err = update_stock_after_order_modification(
+            order.group_deal_id, existing, expanded
+        )
     if not stock_ok:
         return False, stock_err
 

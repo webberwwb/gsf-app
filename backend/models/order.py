@@ -38,6 +38,9 @@ class Order(BaseModel):
     
     # Pickup location (for pickup orders only)
     pickup_location = db.Column(db.String(100), nullable=True)  # e.g., 'markham', 'northyork'
+
+    # Delivery time window: 'afternoon' (13:30-17:30) or 'evening' (17:30-22:00)
+    delivery_time_slot = db.Column(db.String(32), nullable=True)
     
     # Payment status (see constants.status_enums.PaymentStatus for valid values)
     payment_status = db.Column(db.String(50), default=PaymentStatus.UNPAID.value, nullable=False)
@@ -152,6 +155,7 @@ class Order(BaseModel):
             'points_earned': self.points_earned,
             'delivery_method': self.delivery_method,
             'pickup_location': self.pickup_location,
+            'delivery_time_slot': self.delivery_time_slot,
             'payment_status': self.payment_status,
             'payment_method': self.payment_method,
             'payment_date': self.payment_date.isoformat() if self.payment_date else None,

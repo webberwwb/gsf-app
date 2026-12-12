@@ -5,7 +5,8 @@ Stock management for group deals.
 (admin-set). `variant_stock_limits` is an optional per-flavor cap on the same
 deal, keyed by variant id. Neither column changes when customers order,
 cancel, or edit. Available units are cap minus quantity already reserved on
-non-cancelled orders. A flavor cap applies only to lines with that variant.
+submitted (non-draft, non-cancelled) orders. Draft / 未提交 orders do not
+occupy stock. A flavor cap applies only to lines with that variant.
 The product cap still applies to every line of the product.
 """
 
@@ -16,6 +17,11 @@ from sqlalchemy import func
 
 from models import db
 from models.groupdeal import GroupDealProduct
+
+
+def _statuses_excluded_from_stock():
+    from constants.status_enums import OrderStatus
+    return (OrderStatus.CANCELLED.value, OrderStatus.DRAFT.value)
 
 
 def _lock_deal_products(group_deal_id, product_ids):
@@ -35,8 +41,7 @@ def _lock_deal_products(group_deal_id, product_ids):
 
 
 def reserved_qty_by_product(group_deal_id, product_ids=None):
-    """Units already held by live (non-cancelled, non-deleted) orders."""
-    from constants.status_enums import OrderStatus
+    """Units already held by live submitted (non-draft, non-cancelled) orders."""
     from models.order import Order, OrderItem
 
     query = (
@@ -48,7 +53,7 @@ def reserved_qty_by_product(group_deal_id, product_ids=None):
         .filter(
             Order.group_deal_id == group_deal_id,
             Order.deleted_at.is_(None),
-            Order.status != OrderStatus.CANCELLED.value,
+            Order.status.notin_(_statuses_excluded_from_stock()),
             OrderItem.active(),
         )
     )
@@ -62,8 +67,7 @@ def reserved_qty_by_product(group_deal_id, product_ids=None):
 
 
 def reserved_qty_by_variant(group_deal_id, product_ids=None):
-    """Units already held per (product_id, variant_id) on live orders."""
-    from constants.status_enums import OrderStatus
+    """Units already held per (product_id, variant_id) on live submitted orders."""
     from models.order import Order, OrderItem
 
     query = (
@@ -76,7 +80,7 @@ def reserved_qty_by_variant(group_deal_id, product_ids=None):
         .filter(
             Order.group_deal_id == group_deal_id,
             Order.deleted_at.is_(None),
-            Order.status != OrderStatus.CANCELLED.value,
+            Order.status.notin_(_statuses_excluded_from_stock()),
             OrderItem.active(),
             OrderItem.variant_id.isnot(None),
         )

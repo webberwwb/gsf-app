@@ -371,6 +371,36 @@
               </div>
             </div>
           </button>
+
+          <div
+            class="delivery-slot-selection"
+            :class="{ 'slot-highlight': slotSectionHighlight }"
+          >
+            <div class="selection-subtitle-row">
+              <h4 class="selection-subtitle">配送时段</h4>
+              <AfternoonDeliveryBadge />
+            </div>
+            <div class="delivery-slots">
+              <button
+                v-for="slot in availableTimeSlots"
+                :key="slot.id"
+                type="button"
+                @click="!slot.disabled && (deliveryTimeSlot = slot.id)"
+                :disabled="slot.disabled"
+                :class="['pickup-location-card', 'delivery-slot-card', { active: deliveryTimeSlot === slot.id, disabled: slot.disabled }]"
+              >
+                <div class="location-content">
+                  <h5>{{ slot.label }}</h5>
+                  <p>{{ slot.disabled ? '该地址不支持下午配送' : slot.subtitle }}</p>
+                </div>
+                <div class="location-check">
+                  <svg v-if="deliveryTimeSlot === slot.id && !slot.disabled" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                </div>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -501,7 +531,12 @@
           <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
           </svg>
-          <span>请先核对配送与支付。点击「提交订单」后才会生成订单。</span>
+          <span v-if="draftSaveError">{{ draftSaveError }}</span>
+          <span v-else-if="ensuringDraft">正在保存订单…</span>
+          <span v-else-if="checkoutStore.editingOrderStatus && checkoutStore.editingOrderStatus !== 'draft'">
+            请核对配送、时段与支付后保存修改。
+          </span>
+          <span v-else>请先核对配送、时段与支付，确认后提交订单。</span>
         </div>
         <button 
           v-if="isAuthenticated"
@@ -510,7 +545,7 @@
           :disabled="!canConfirm || submittingOrder"
           class="confirm-order-btn"
         >
-          <span class="btn-text">{{ submittingOrder ? '提交中…' : '提交订单' }}</span>
+          <span class="btn-text">{{ submitButtonLabel }}</span>
           <span class="btn-amount">{{ submitAmountLabel }}</span>
         </button>
         <button 
@@ -614,6 +649,7 @@ import AddressForm from '../components/AddressForm.vue'
 import CardSetupModal from '../components/CardSetupModal.vue'
 import DeliveryConsentModal from '../components/DeliveryConsentModal.vue'
 import DeliveryAgreementLink from '../components/DeliveryAgreementLink.vue'
+import AfternoonDeliveryBadge from '../components/AfternoonDeliveryBadge.vue'
 import deliveryConsentGate from '../mixins/deliveryConsentGate'
 import OrderLineDisplay from '../components/OrderLineDisplay.vue'
 import { useCheckoutStore } from '../stores/checkout'
@@ -629,6 +665,11 @@ import {
 import { formatOrderMoney2 } from '../utils/orderPricing'
 import { cardLabel, hasSavedCard, CARD_PRIVACY_NOTE } from '../utils/stripeCard'
 import { previewShippingBreakdown, regionListedFee, regionSurchargesFrom, DEFAULT_REGION_LABEL } from '../utils/shipping'
+import {
+  availableDeliveryTimeSlots,
+  DEFAULT_DELIVERY_TIME_SLOT,
+  DELIVERY_TIME_SLOT
+} from '@shared/order-pricing/deliveryTimeSlots.js'
 
 export default {
   name: 'Checkout',
@@ -637,14 +678,15 @@ export default {
     CardSetupModal,
     DeliveryConsentModal,
     DeliveryAgreementLink,
+    AfternoonDeliveryBadge,
     OrderLineDisplay
   },
   mixins: [deliveryConsentGate],
   setup() {
     const checkoutStore = useCheckoutStore()
     const authStore = useAuthStore()
-    const { success, error: showError } = useModal()
-    return { checkoutStore, authStore, success, showError }
+    const { success, error: showError, warning } = useModal()
+    return { checkoutStore, authStore, success, showError, warning }
   },
   data() {
     return {
@@ -676,7 +718,11 @@ export default {
       cardSetupError: null,
       showCardSetup: false,
       cardPrivacyNote: CARD_PRIVACY_NOTE,
-      submittingOrder: false
+      submittingOrder: false,
+      ensuringDraft: false,
+      draftSaveError: null,
+      slotSectionHighlight: false,
+      slotHighlightTimer: null
     }
   },
   computed: {
@@ -743,6 +789,17 @@ export default {
         this.checkoutStore.setNotes(value)
       }
     },
+    deliveryTimeSlot: {
+      get() {
+        return this.checkoutStore.deliveryTimeSlot
+      },
+      set(value) {
+        this.checkoutStore.setDeliveryTimeSlot(value)
+      }
+    },
+    availableTimeSlots() {
+      return availableDeliveryTimeSlots(this.selectedAddress?.postal_code)
+    },
     hasCardOnFile() {
       return hasSavedCard(this.cardOnFile) || hasSavedCard(this.currentUser)
     },
@@ -765,11 +822,26 @@ export default {
       }
       return '根据实际重量支付（现金或电子转账）'
     },
+    submitButtonLabel() {
+      if (this.submittingOrder) {
+        return this.checkoutStore.editingOrderStatus && this.checkoutStore.editingOrderStatus !== 'draft'
+          ? '保存中…'
+          : '提交中…'
+      }
+      if (this.checkoutStore.editingOrderStatus && this.checkoutStore.editingOrderStatus !== 'draft') {
+        return '保存修改'
+      }
+      return '提交订单'
+    },
     canConfirm() {
+      if (this.ensuringDraft || !this.checkoutStore.orderId) {
+        return false
+      }
       if (this.deliveryMethod === 'delivery') {
         const payOk = this.paymentMethod === 'cash' || this.paymentMethod === 'etransfer' || this.paymentMethod === 'card'
         const cardOk = this.paymentMethod !== 'card' || this.hasCardOnFile
-        return this.selectedAddressId !== null && this.hasDeliveryConsent && payOk && cardOk
+        const slotOk = !!this.deliveryTimeSlot
+        return this.selectedAddressId !== null && this.hasDeliveryConsent && payOk && cardOk && slotOk
       }
       if (this.deliveryMethod === 'pickup') {
         return this.selectedPickupLocation !== null
@@ -937,8 +1009,10 @@ export default {
   watch: {
     selectedAddress: {
       immediate: true,
-      handler(address) {
+      handler(address, prevAddress) {
         this.checkoutStore.setSelectedAddress(address)
+        // Notify only on real address change (not initial hydrate)
+        this.clampDeliveryTimeSlotToAddress({ notify: !!prevAddress })
       }
     },
     deliveryMethod(newVal) {
@@ -976,8 +1050,37 @@ export default {
       clearTimeout(this.referralBindTimer)
       this.referralBindTimer = null
     }
+    if (this.slotHighlightTimer) {
+      clearTimeout(this.slotHighlightTimer)
+      this.slotHighlightTimer = null
+    }
   },
   methods: {
+    clampDeliveryTimeSlotToAddress({ notify = false } = {}) {
+      const afternoonDisabled = this.availableTimeSlots.some(
+        (s) => s.id === DELIVERY_TIME_SLOT.AFTERNOON && s.disabled
+      )
+      if (this.deliveryTimeSlot !== DELIVERY_TIME_SLOT.AFTERNOON || !afternoonDisabled) {
+        return false
+      }
+      this.deliveryTimeSlot = DEFAULT_DELIVERY_TIME_SLOT
+      this.pulseSlotSectionHighlight()
+      if (notify) {
+        this.warning(
+          '当前地址不支持下午配送（13:30-17:30），已自动改为晚间档（17:30-22:00）。请确认配送时段。',
+          { title: '配送时段已调整' }
+        )
+      }
+      return true
+    },
+    pulseSlotSectionHighlight() {
+      this.slotSectionHighlight = true
+      if (this.slotHighlightTimer) clearTimeout(this.slotHighlightTimer)
+      this.slotHighlightTimer = setTimeout(() => {
+        this.slotSectionHighlight = false
+        this.slotHighlightTimer = null
+      }, 2800)
+    },
     setDeliveryMethod(method) {
       if (method === 'pickup') {
         this.stayPickupAfterGate()
@@ -1254,15 +1357,38 @@ export default {
           this.referralCodeInput = ''
         }
         this.applyStoreCredit = this.maxStoreCreditApplicable > 0
+          || Number(this.checkoutStore.storeCreditToApply) > 0
         if (this.deliveryMethod === 'delivery') {
+          this.seedConsentIfExistingDelivery()
           await this.loadAddresses()
         }
+        await this.ensureDraftOrder()
         this.$nextTick(() => this.scheduleReferralCodeLiveBind())
       } catch (error) {
         this.error = error.response?.data?.message || error.response?.data?.error || '加载订单信息失败'
         console.error('Failed to load checkout data:', error)
       } finally {
         this.loading = false
+      }
+    },
+    async ensureDraftOrder() {
+      if (!this.isAuthenticated || !this.deal?.id || !this.orderItems?.length) return
+      if (this.checkoutStore.orderId) return
+      this.ensuringDraft = true
+      this.draftSaveError = null
+      try {
+        const response = await apiClient.post('/orders', this.checkoutStore.getDraftCreateData())
+        const orderId = response.data?.order?.id
+        if (orderId) {
+          this.checkoutStore.setOrderId(orderId)
+        } else {
+          this.draftSaveError = '无法保存订单草稿'
+        }
+      } catch (error) {
+        this.draftSaveError = error.response?.data?.error || error.response?.data?.message || '保存订单草稿失败'
+        console.error('Failed to create draft order:', error)
+      } finally {
+        this.ensuringDraft = false
       }
     },
     async loadAddresses() {
@@ -1383,8 +1509,14 @@ export default {
       }
 
       this.submittingOrder = true
-      let orderCreated = false
       try {
+        if (!this.checkoutStore.orderId) {
+          await this.ensureDraftOrder()
+        }
+        if (!this.checkoutStore.orderId) {
+          throw new Error(this.draftSaveError || '订单草稿未就绪，请重试')
+        }
+
         const orderData = { ...this.checkoutStore.getOrderData() }
         if (orderData.delivery_method === 'delivery') {
           orderData.delivery_consent = true
@@ -1397,45 +1529,53 @@ export default {
         if (Number.isNaN(useCredit) || useCredit < 0) useCredit = 0
         orderData.store_credit_to_apply = formatOrderMoney2(useCredit)
 
-        orderData.group_deal_id = this.deal.id
-        const response = await apiClient.post('/orders', orderData)
-        orderCreated = true
-        const isNew = true
+        const editingStatus = this.checkoutStore.editingOrderStatus
+        const isResumeSubmitted = editingStatus && editingStatus !== 'draft'
+        let response
+        if (isResumeSubmitted) {
+          // Modify existing submitted order: items + settings in one PATCH
+          orderData.items = this.checkoutStore.getItemsPayload()
+          response = await apiClient.patch(`/orders/${this.checkoutStore.orderId}`, orderData)
+        } else {
+          response = await apiClient.post(`/orders/${this.checkoutStore.orderId}/submit`, orderData)
+        }
+        const isNew = !isResumeSubmitted
         
         await this.authStore.checkAuth()
         invalidateReferralInviteCompletedCache(this.currentUser?.id)
 
-        // Redirect to result page with order info in query params
         const orderNumber = response.data.order?.order_number || null
         
-        // Only clear checkout store after successful navigation
-        // This prevents data loss if navigation fails on mobile browsers
+        const savedOrderId = response.data.order?.id || this.checkoutStore.orderId
         try {
-          await this.$router.push({
-            path: '/order-result',
-            query: {
-              status: 'success',
-              orderNumber: orderNumber,
-              isNew: isNew ? 'true' : 'false'
-            }
-          })
-          // Only clear checkout after navigation succeeds
-          this.checkoutStore.clearCheckout()
+          if (isResumeSubmitted) {
+            this.checkoutStore.clearCheckout()
+            await this.success('订单已更新')
+            await this.$router.push(`/orders/${savedOrderId}`)
+          } else {
+            await this.$router.push({
+              path: '/order-result',
+              query: {
+                status: 'success',
+                orderNumber: orderNumber,
+                isNew: isNew ? 'true' : 'false'
+              }
+            })
+            this.checkoutStore.clearCheckout()
+          }
         } catch (navError) {
-          // If navigation fails, don't clear checkout so user can retry
           console.error('Navigation failed:', navError)
-          // Still show success message but keep checkout data
-          // User can manually navigate or retry
-          await this.success('订单创建成功！订单号: ' + (orderNumber || 'N/A') + '\n\n如果页面没有自动跳转，请手动返回首页查看订单。')
-          // Clear checkout after showing message since order was created successfully
+          await this.success(
+            isResumeSubmitted
+              ? '订单已更新'
+              : ('订单提交成功！订单号: ' + (orderNumber || 'N/A') + '\n\n如果页面没有自动跳转，请手动返回首页查看订单。')
+          )
           this.checkoutStore.clearCheckout()
         }
       } catch (error) {
-        const errorMsg = error.response?.data?.message || error.response?.data?.error || '创建订单失败'
+        const errorMsg = error.response?.data?.message || error.response?.data?.error || error.message || '提交订单失败'
         const errorDetails = error.response?.data?.details || null
         
-        // Redirect to result page with error info in query params
-        // Don't clear checkout on error so user can retry
         try {
           await this.$router.push({
             path: '/order-result',
@@ -1446,15 +1586,13 @@ export default {
             }
           })
         } catch (navError) {
-          // If navigation fails, show error message and allow another attempt
-          // only when the server did not create an order.
           console.error('Navigation failed:', navError)
-          if (!orderCreated) {
-            this.submittingOrder = false
-          }
-          await this.showError('订单创建失败: ' + errorMsg + '\n\n请检查网络连接后重试。')
+          this.submittingOrder = false
+          await this.showError('订单提交失败: ' + errorMsg + '\n\n请检查网络连接后重试。')
         }
-        console.error('Failed to create/update order:', error)
+        console.error('Failed to submit order:', error)
+      } finally {
+        this.submittingOrder = false
       }
     }
   }
@@ -2239,6 +2377,53 @@ export default {
   margin-top: var(--md-spacing-lg);
   padding-top: var(--md-spacing-lg);
   border-top: 1px solid var(--md-surface-variant);
+}
+
+.delivery-slot-selection {
+  margin-top: var(--md-spacing-lg);
+  padding-top: var(--md-spacing-lg);
+  border-top: 1px solid var(--md-surface-variant);
+  border-radius: var(--md-radius-md);
+  transition: box-shadow 0.3s ease, background 0.3s ease;
+}
+
+.delivery-slot-selection.slot-highlight {
+  animation: slotSectionPulse 2.6s ease;
+  background: rgba(245, 155, 52, 0.08);
+  box-shadow: 0 0 0 2px rgba(245, 155, 52, 0.45);
+}
+
+@keyframes slotSectionPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(245, 155, 52, 0.25); }
+  30%, 60% { box-shadow: 0 0 0 3px rgba(245, 155, 52, 0.55); }
+}
+
+.selection-subtitle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--md-spacing-md);
+}
+
+.selection-subtitle-row .selection-subtitle {
+  margin-bottom: 0;
+}
+
+.delivery-slots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--md-spacing-md);
+}
+
+.delivery-slot-card {
+  width: 100%;
+  text-align: left;
+}
+
+.pickup-location-card.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .selection-subtitle {

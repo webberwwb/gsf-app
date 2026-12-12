@@ -360,6 +360,7 @@ export default {
     },
     getStatusText(status) {
       const statusMap = {
+        'draft': '未提交订单',
         'submitted': '已提交订单',
         'confirmed': '已确认订单',
         'preparing': '正在配货',

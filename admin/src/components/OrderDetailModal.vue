@@ -160,6 +160,7 @@
                   订单状态:
                 </label>
                 <select v-model="localOrderStatus" class="order-status-select" @change="handleOrderStatusChange">
+                  <option value="draft">未提交订单</option>
                   <option value="submitted">已提交订单</option>
                   <option value="confirmed">已确认订单</option>
                   <option value="preparing">正在配货</option>
@@ -278,6 +279,22 @@
               <div class="pickup-location-info">
                 <label class="field-label">取货点:</label>
                 <span class="pickup-location-value">Markham</span>
+              </div>
+            </div>
+
+            <div v-if="localDeliveryMethod === 'delivery'" class="info-row slot-row">
+              <label class="field-label">配送时段:</label>
+              <div class="delivery-method-selector delivery-slot-selector">
+                <label v-for="slot in adminAvailableTimeSlots" :key="slot.id">
+                  <input
+                    type="radio"
+                    :checked="localDeliveryTimeSlot === slot.id"
+                    :value="slot.id"
+                    name="delivery_time_slot"
+                    @change="onDeliveryTimeSlotChange(slot.id)"
+                  >
+                  <span>{{ slot.label }}（{{ slot.subtitle }}）</span>
+                </label>
               </div>
             </div>
             
@@ -902,13 +919,19 @@ import ProductVariantPicker from './ProductVariantPicker.vue'
 import ImageLightbox from './ImageLightbox.vue'
 import AddressDetails from './AddressDetails.vue'
 import { isFulfillmentOnly } from '../utils/auth'
+import {
+  allDeliveryTimeSlots,
+  DEFAULT_DELIVERY_TIME_SLOT,
+  DELIVERY_TIME_SLOT,
+  supportsAfternoonDelivery
+} from '@shared/order-pricing/deliveryTimeSlots.js'
 
 export default {
   name: 'OrderDetailModal',
   components: { ProductVariantPicker, ImageLightbox, AddressDetails },
   setup() {
-    const { confirm, success, error } = useModal()
-    return { confirm, success, error }
+    const { confirm, success, error, warning } = useModal()
+    return { confirm, success, error, warning }
   },
   props: {
     show: {
@@ -947,6 +970,7 @@ export default {
       localDeliveryMethod: '',
       localPickupLocation: '',
       localAddressId: null,
+      localDeliveryTimeSlot: DEFAULT_DELIVERY_TIME_SLOT,
       localOrderNotes: '',
       userAddresses: [],
       loadingAddresses: false,
@@ -1003,6 +1027,10 @@ export default {
     },
     previewDeliveryMethod() {
       return this.localDeliveryMethod || this.order?.delivery_method || 'pickup'
+    },
+    adminAvailableTimeSlots() {
+      // Admin has no FSA limit — always both slots
+      return allDeliveryTimeSlots()
     },
     originalOrders() {
       return this.auditTrail?.original_orders || []
@@ -1446,6 +1474,7 @@ export default {
       // Always set to markham for pickup orders
       this.localPickupLocation = this.order.delivery_method === 'pickup' ? 'markham' : ''
       this.localAddressId = this.order.address_id || null
+      this.localDeliveryTimeSlot = this.order.delivery_time_slot || DEFAULT_DELIVERY_TIME_SLOT
       
       // Initialize order notes
       this.localOrderNotes = this.order.notes || ''
@@ -1978,6 +2007,7 @@ export default {
         updateData.pickup_location = 'markham'
       } else if (this.localDeliveryMethod === 'delivery') {
         updateData.address_id = this.localAddressId
+        updateData.delivery_time_slot = this.localDeliveryTimeSlot || DEFAULT_DELIVERY_TIME_SLOT
       }
       
       // Include order notes
@@ -2389,9 +2419,25 @@ export default {
         this.loadingAddresses = false
       }
     },
+    warnIfOutsideAfternoonRegion(postalCode) {
+      if (supportsAfternoonDelivery(postalCode)) return
+      this.warning(
+        '该地址不在设置的下午配送区域内。您作为管理员可以跳过此限制，但需要确认配送安排。',
+        { title: '下午配送区域提示' }
+      )
+    },
+    onDeliveryTimeSlotChange(slotId) {
+      this.localDeliveryTimeSlot = slotId
+      if (slotId !== DELIVERY_TIME_SLOT.AFTERNOON) return
+      const address = this.userAddresses.find((addr) => addr.id === this.localAddressId)
+        || this.order?.address
+      this.warnIfOutsideAfternoonRegion(address?.postal_code)
+    },
     selectAddress(addressId) {
       this.localAddressId = addressId
       this.showAddAddressForm = false
+      const address = this.userAddresses.find((addr) => addr.id === addressId)
+      this.warnIfOutsideAfternoonRegion(address?.postal_code)
     },
     async initAddressAutocomplete() {
       await this.$nextTick()
@@ -4476,6 +4522,16 @@ export default {
   border-color: var(--md-primary);
   background: rgba(240, 168, 0, 0.1);
   border-width: 2px;
+}
+
+.slot-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--md-spacing-sm);
+}
+
+.delivery-slot-selector {
+  flex-direction: column;
 }
 
 .pickup-location-info {

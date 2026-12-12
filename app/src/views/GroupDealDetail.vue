@@ -330,12 +330,12 @@
               </div> -->
 
               <div v-if="showStockInfo(product)" class="stock-info" :class="{ 'out-of-stock': isOutOfStock(product), 'at-limit': isAtStockLimit(product) && !isOutOfStock(product) }">
-                <span v-if="isOutOfStock(product)">缺货</span>
+                <span v-if="isOutOfStock(product)">缺货 · 不可选</span>
                 <span v-else-if="isAtStockLimit(product)">已达库存上限（{{ product.deal_stock_limit }} 件）</span>
                 <span v-else>库存: {{ product.deal_stock_limit }} 件</span>
               </div>
               <div v-else-if="product.stock_limit !== undefined && product.stock_limit !== null && product.stock_limit === 0" class="stock-info out-of-stock">
-                <span>缺货</span>
+                <span>缺货 · 不可选</span>
               </div>
             </div>
 
@@ -516,9 +516,9 @@
         <span class="total-amount">${{ calculateTotal().total }}</span>
         <span v-if="hasEstimatedTotal()" class="estimated-note">(估算)</span>
       </div>
-      <button @click="goToCheckout" class="confirm-order-btn" :disabled="!isOrderEditable">
-        <span class="btn-main">去结算</span>
-        <span class="btn-sub">尚未下单</span>
+      <button @click="goToCheckout" class="confirm-order-btn" :disabled="!isOrderEditable || checkoutNavigating">
+        <span class="btn-main">{{ checkoutNavigating ? '请稍候…' : (resumeOrderId ? '下一步' : '去结算') }}</span>
+        <span v-if="!checkoutNavigating" class="btn-sub">{{ resumeOrderId ? '确认商品后继续' : '尚未下单' }}</span>
       </button>
     </div>
 
@@ -582,8 +582,16 @@ import {
   formatCuttingFeeLabel,
   splitSelectionIntoOrderLines,
   emptyProductSelection,
-  productRequiresSubstituteChoice
+  productRequiresSubstituteChoice,
+  selectionsFromOrderItems
 } from '../utils/orderItemPricing'
+import { applyOrderSettingsToCheckoutStore } from '../utils/resumeOrderCheckout'
+import {
+  findSelectionStockConflicts,
+  clearSelectionStockConflicts,
+  markSoldOutProductsUnselectable,
+  stockConflictWarningMessage
+} from '../utils/selectionStock'
 import {
   formatMoney,
   formatMoneyDisplay,
@@ -622,7 +630,9 @@ export default {
       stickyOriginalTop: null, // Store original position of sticky container
       recipeCounts: {},
       showRecipeModal: false,
-      recipeProductId: null
+      recipeProductId: null,
+      resumeOrder: null,
+      checkoutNavigating: false
     }
   },
   setup() {
@@ -635,6 +645,9 @@ export default {
   computed: {
     highlightId() {
       return this.$route.query.highlight || ''
+    },
+    resumeOrderId() {
+      return this.$route.query.orderId ? String(this.$route.query.orderId) : ''
     },
     isAuthenticated() {
       return this.authStore.isAuthenticated
@@ -656,6 +669,11 @@ export default {
     },
     isOrderEditable() {
       if (!this.deal) return false
+      // Resuming an existing order (draft / modify) — product edits allowed if API says so
+      if (this.resumeOrder) {
+        if (this.resumeOrder.can_edit_products != null) return !!this.resumeOrder.can_edit_products
+        return this.resumeOrder.status === 'draft' || this.resumeOrder.status === 'submitted'
+      }
       if (this.deal.status === 'active') return true
       // Admins can place test orders on draft deals (draft is admin-only in the API)
       if (this.isAdmin && this.deal.status === 'draft') return true
@@ -720,15 +738,20 @@ export default {
     }
     await this.loadDeal()
     await this.loadCategories()
+    await this.loadResumeOrder()
     
     this.$nextTick(() => {
       this.setupStickyFallback()
     })
   },
   watch: {
+    '$route.query.orderId'() {
+      this.loadResumeOrder()
+    },
     '$route.params.id': {
       async handler() {
         await this.loadDeal()
+        await this.loadResumeOrder()
         this.stickyOriginalTop = null
         this.$nextTick(() => {
           this.setupStickyFallback()
@@ -777,6 +800,77 @@ export default {
         this.$nextTick(() => this.scrollToHighlight())
       }
     },
+    async loadResumeOrder() {
+      this.resumeOrder = null
+      const orderId = this.resumeOrderId
+      if (!orderId || !this.deal) return
+      if (!this.authStore.token) {
+        this.authStore.loadFromStorage()
+      }
+      if (!this.isAuthenticated) {
+        await this.warning('请先登录后再继续下单')
+        this.$router.replace(`/orders/${orderId}`)
+        return
+      }
+      try {
+        const response = await apiClient.get(`/orders/${orderId}`)
+        const order = response.data.order
+        const orderDealId = order.group_deal_id || order.group_deal?.id
+        if (Number(orderDealId) !== Number(this.deal.id)) {
+          await this.warning('订单与当前团购不匹配')
+          this.$router.replace(`/orders/${orderId}`)
+          return
+        }
+        if (order.can_edit_products === false && order.status !== 'draft') {
+          this.$router.replace(`/orders/${orderId}`)
+          return
+        }
+        this.resumeOrder = order
+        const base = {}
+        if (this.deal.products) {
+          this.deal.products.forEach((product) => {
+            base[product.id] = emptyProductSelection()
+          })
+        }
+        this.selectedItems = selectionsFromOrderItems(order.items || [], base)
+        applyOrderSettingsToCheckoutStore(this.checkoutStore, order)
+        if (order.status === 'draft') {
+          await this.refreshDealProductsForStock()
+          await this.enforceDraftSelectionStock()
+        }
+      } catch (error) {
+        console.error('Failed to load order for resume:', error)
+        await this.showError(error.response?.data?.error || '加载订单失败')
+        this.$router.replace(`/orders/${orderId}`)
+      }
+    },
+    async refreshDealProductsForStock() {
+      if (!this.deal?.id) return
+      try {
+        const response = await apiClient.get(`/group-deals/${this.deal.id}`)
+        const products = response.data.deal?.products
+        if (products) {
+          this.deal = { ...this.deal, ...response.data.deal, products }
+        }
+      } catch (error) {
+        console.warn('Failed to refresh deal stock:', error)
+      }
+    },
+    async enforceDraftSelectionStock() {
+      const conflicts = findSelectionStockConflicts(this.deal?.products, this.selectedItems)
+      if (!conflicts.length) return false
+      this.selectedItems = clearSelectionStockConflicts(this.selectedItems, conflicts)
+      if (this.deal?.products) {
+        this.deal = {
+          ...this.deal,
+          products: markSoldOutProductsUnselectable(this.deal.products, conflicts)
+        }
+      }
+      await this.warning(stockConflictWarningMessage(conflicts), {
+        title: '库存不足'
+      })
+      return true
+    },
     recipeCount(productId) {
       return Number(this.recipeCounts[productId] || this.recipeCounts[String(productId)] || 0)
     },
@@ -806,6 +900,10 @@ export default {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     },
     goBack() {
+      if (this.resumeOrderId) {
+        this.$router.push('/orders')
+        return
+      }
       this.$router.push('/')
     },
     async loadCategories() {
@@ -1153,6 +1251,13 @@ export default {
       return result.hasEstimated
     },
     async goToCheckout() {
+      if (this.resumeOrder?.status === 'draft') {
+        await this.refreshDealProductsForStock()
+        if (await this.enforceDraftSelectionStock()) {
+          return
+        }
+      }
+
       const orderItems = []
       
       for (const product of this.deal.products) {
@@ -1199,6 +1304,43 @@ export default {
       // Store data in Pinia store for checkout page
       this.checkoutStore.setDeal(this.deal)
       this.checkoutStore.setOrderItems(orderItems)
+
+      if (this.resumeOrder) {
+        applyOrderSettingsToCheckoutStore(this.checkoutStore, this.resumeOrder)
+        this.checkoutNavigating = true
+        try {
+          // Sync product selection onto the existing order before step 2
+          await apiClient.patch(`/orders/${this.resumeOrder.id}`, {
+            items: orderItems.map((item) => ({
+              product_id: item.product_id,
+              quantity: item.quantity,
+              pricing_type: item.pricing_type,
+              variant_id: item.variant_id ?? undefined,
+              accept_substitute: item.accept_substitute,
+              cutting: !!item.cutting
+            }))
+          })
+        } catch (error) {
+          this.checkoutNavigating = false
+          const errMsg = error.response?.data?.error || error.response?.data?.message || '保存商品失败'
+          if (String(errMsg).includes('库存')) {
+            await this.refreshDealProductsForStock()
+            await this.enforceDraftSelectionStock()
+            if (!findSelectionStockConflicts(this.deal?.products, this.selectedItems).length) {
+              await this.warning(errMsg, { title: '库存不足' })
+            }
+            return
+          }
+          await this.showError(errMsg)
+          return
+        }
+        this.checkoutNavigating = false
+      } else {
+        // Brand-new checkout — don't reuse a prior resume orderId
+        this.checkoutStore.setOrderId(null)
+        this.checkoutStore.setEditingOrderStatus(null)
+      }
+
       this.$router.push('/checkout')
     },
     openProductModal(product) {
@@ -2477,9 +2619,11 @@ export default {
 }
 
 .confirm-order-btn:disabled {
-  background: #4CAF50;
+  background: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
   cursor: default;
-  opacity: 1;
+  opacity: 0.85;
+  box-shadow: none;
 }
 
 @media (max-width: 480px) {

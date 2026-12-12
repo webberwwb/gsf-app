@@ -1,6 +1,7 @@
 """Order request/response schemas"""
 from marshmallow import Schema, fields, validate, validates, ValidationError, post_load, EXCLUDE
 from constants.status_enums import DeliveryMethod, PaymentMethod
+from utils.delivery_time_slots import VALID_DELIVERY_TIME_SLOTS
 
 
 class OrderItemSchema(Schema):
@@ -53,7 +54,7 @@ class AdminOrderItemSchema(OrderItemSchema):
 
 
 class CreateOrderSchema(Schema):
-    """Schema for creating a new order"""
+    """Schema for creating a new order. draft=true creates a checkout draft."""
     group_deal_id = fields.Integer(required=True, validate=validate.Range(min=1))
     items = fields.List(fields.Nested(OrderItemSchema), required=True, validate=validate.Length(min=1))
     delivery_method = fields.String(missing=DeliveryMethod.PICKUP.value, validate=validate.OneOf(DeliveryMethod.get_all_values()))
@@ -64,6 +65,11 @@ class CreateOrderSchema(Schema):
     referral_code = fields.String(allow_none=True, validate=validate.Length(max=32))
     store_credit_to_apply = fields.Decimal(places=2, allow_none=True, as_string=True)
     delivery_consent = fields.Boolean(missing=False)
+    delivery_time_slot = fields.String(
+        allow_none=True,
+        validate=validate.OneOf(list(VALID_DELIVERY_TIME_SLOTS)),
+    )
+    draft = fields.Boolean(missing=False)
     
     @validates('items')
     def validate_items(self, value):
@@ -72,7 +78,9 @@ class CreateOrderSchema(Schema):
     
     @post_load
     def validate_delivery_address(self, data, **kwargs):
-        """Validate address_id is provided when delivery_method is delivery"""
+        """Validate address_id when delivery (skipped for draft create)."""
+        if data.get('draft'):
+            return data
         if data.get('delivery_method') == DeliveryMethod.DELIVERY.value:
             if not data.get('address_id'):
                 raise ValidationError('address_id is required for delivery')
@@ -83,8 +91,12 @@ class CreateOrderSchema(Schema):
 
 
 class UpdateOrderSchema(Schema):
-    """Schema for updating an existing order. Omit items for settings-only."""
-    items = fields.List(fields.Nested(OrderItemSchema), allow_none=True, missing=None)
+    """Schema for updating an existing order. Omit items for settings-only.
+
+    Only keys present in the request body are applied by the route —
+    marshmallow missing= defaults must not wipe omitted fields.
+    """
+    items = fields.List(fields.Nested(OrderItemSchema), allow_none=True)
     delivery_method = fields.String(allow_none=True, validate=validate.OneOf(DeliveryMethod.get_all_values()))
     address_id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
     pickup_location = fields.String(allow_none=True, validate=validate.Length(max=100))
@@ -92,7 +104,11 @@ class UpdateOrderSchema(Schema):
     notes = fields.String(allow_none=True, validate=validate.Length(max=1000))  # User custom notes
     referral_code = fields.String(allow_none=True, validate=validate.Length(max=32))
     store_credit_to_apply = fields.Decimal(places=2, allow_none=True, as_string=True)
-    delivery_consent = fields.Boolean(missing=False)
+    delivery_consent = fields.Boolean()
+    delivery_time_slot = fields.String(
+        allow_none=True,
+        validate=validate.OneOf(list(VALID_DELIVERY_TIME_SLOTS)),
+    )
     
     @validates('items')
     def validate_items(self, value):
@@ -103,12 +119,38 @@ class UpdateOrderSchema(Schema):
     
     @post_load
     def validate_delivery_address(self, data, **kwargs):
-        """Validate address_id is provided when delivery_method is delivery"""
+        """Validate address_id when delivery_method is present and delivery."""
+        if data.get('delivery_method') == DeliveryMethod.DELIVERY.value:
+            if 'address_id' in data and not data.get('address_id'):
+                raise ValidationError('address_id is required for delivery')
+        return data
+    
+    class Meta:
+        unknown = EXCLUDE
+
+
+class SubmitOrderSchema(Schema):
+    """Finalize a draft order (settings + promote to submitted)."""
+    delivery_method = fields.String(required=True, validate=validate.OneOf(DeliveryMethod.get_all_values()))
+    address_id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
+    pickup_location = fields.String(allow_none=True, validate=validate.Length(max=100))
+    payment_method = fields.String(required=True, validate=validate.OneOf(PaymentMethod.get_all_values()))
+    notes = fields.String(allow_none=True, validate=validate.Length(max=1000))
+    referral_code = fields.String(allow_none=True, validate=validate.Length(max=32))
+    store_credit_to_apply = fields.Decimal(places=2, allow_none=True, as_string=True)
+    delivery_consent = fields.Boolean(missing=False)
+    delivery_time_slot = fields.String(
+        allow_none=True,
+        validate=validate.OneOf(list(VALID_DELIVERY_TIME_SLOTS)),
+    )
+
+    @post_load
+    def validate_delivery_address(self, data, **kwargs):
         if data.get('delivery_method') == DeliveryMethod.DELIVERY.value:
             if not data.get('address_id'):
                 raise ValidationError('address_id is required for delivery')
         return data
-    
+
     class Meta:
         unknown = EXCLUDE
 
@@ -148,6 +190,10 @@ class AdminCreateOrderSchema(Schema):
     )
     payment_method = fields.String(missing=PaymentMethod.CASH.value, validate=validate.OneOf(PaymentMethod.get_all_values()))
     notes = fields.String(allow_none=True, validate=validate.Length(max=1000))
+    delivery_time_slot = fields.String(
+        allow_none=True,
+        validate=validate.OneOf(list(VALID_DELIVERY_TIME_SLOTS)),
+    )
 
     @validates('items')
     def validate_items(self, value):
@@ -171,6 +217,10 @@ class AdminUpdateOrderSchema(Schema):
     delivery_method = fields.String(allow_none=True, validate=validate.OneOf(DeliveryMethod.get_all_values()))
     address_id = fields.Integer(allow_none=True, validate=validate.Range(min=1))
     pickup_location = fields.String(allow_none=True, validate=validate.Length(max=100))
+    delivery_time_slot = fields.String(
+        allow_none=True,
+        validate=validate.OneOf(list(VALID_DELIVERY_TIME_SLOTS)),
+    )
     notes = fields.String(allow_none=True, validate=validate.Length(max=500))
     
     class Meta:

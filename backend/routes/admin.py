@@ -2113,6 +2113,7 @@ def create_admin_order():
     pickup_location = validated_data.get('pickup_location')
     payment_method = validated_data['payment_method']
     notes = validated_data.get('notes')
+    slot_id = validated_data.get('delivery_time_slot')
 
     try:
         group_deal = GroupDeal.query.filter(
@@ -2128,13 +2129,22 @@ def create_admin_order():
         if user_row.status == UserStatus.BANNED.value:
             return jsonify({'error': '该用户已禁用，无法创建订单'}), 400
 
+        postal = None
         if delivery_method == DeliveryMethod.DELIVERY.value:
             address = Address.query.filter_by(id=address_id, user_id=user_id).first()
             if not address:
                 return jsonify({'error': 'Address not found or does not belong to user'}), 400
+            postal = address.postal_code
         else:
             address_id = None
             pickup_location = pickup_location or 'markham'
+
+        from utils.delivery_time_slots import resolve_delivery_time_slot
+        resolved_slot, slot_err = resolve_delivery_time_slot(
+            slot_id, postal, delivery_method, enforce_fsa=False
+        )
+        if slot_err:
+            return jsonify({'error': slot_err}), 400
 
         try:
             priced_items, _subtotal = priced_items_from_request(
@@ -2156,6 +2166,7 @@ def create_admin_order():
             address_id=address_id if delivery_method == DeliveryMethod.DELIVERY.value else None,
             delivery_method=delivery_method,
             pickup_location=pickup_location if delivery_method == DeliveryMethod.PICKUP.value else None,
+            delivery_time_slot=resolved_slot,
             order_number=_generate_order_number(),
             subtotal=Decimal('0'),
             tax=Decimal('0'),
@@ -3058,6 +3069,7 @@ def update_admin_order(order_id):
     delivery_method = validated_data.get('delivery_method')
     address_id = validated_data.get('address_id')
     pickup_location = validated_data.get('pickup_location')
+    delivery_time_slot = validated_data.get('delivery_time_slot')
     notes = validated_data.get('notes')
     
     try:
@@ -3087,6 +3099,7 @@ def update_admin_order(order_id):
             delivery_method = None
             address_id = None
             pickup_location = None
+            delivery_time_slot = None
         
         filtered_items = [
             i for i in items_data
@@ -3165,6 +3178,24 @@ def update_admin_order(order_id):
         if pickup_location is not None:
             if effective_delivery_method == DeliveryMethod.PICKUP.value:
                 order.pickup_location = pickup_location
+
+        if delivery_time_slot is not None or delivery_method or address_id is not None:
+            from utils.delivery_time_slots import resolve_delivery_time_slot
+            postal = None
+            if order.address_id and order.address:
+                postal = order.address.postal_code
+            elif address_id:
+                addr = Address.query.get(address_id)
+                postal = addr.postal_code if addr else None
+            resolved, slot_err = resolve_delivery_time_slot(
+                delivery_time_slot if delivery_time_slot is not None else order.delivery_time_slot,
+                postal,
+                effective_delivery_method,
+                enforce_fsa=False,
+            )
+            if slot_err:
+                return jsonify({'error': slot_err}), 400
+            order.delivery_time_slot = resolved
         
         # Update notes if provided
         if notes is not None:

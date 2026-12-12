@@ -1039,6 +1039,7 @@ def deal_delivery_plan(deal, viewer):
             Order.deleted_at.is_(None),
             Order.delivery_method == DeliveryMethod.DELIVERY.value,
             Order.status != OrderStatus.CANCELLED.value,
+            Order.status != OrderStatus.DRAFT.value,
         )
         .order_by(Order.id.asc())
         .all()
@@ -1121,6 +1122,8 @@ def _delivery_order_payload(order, viewer, deal):
             'variant_name': item.variant_name,
             'cutting': bool(getattr(item, 'cutting', False)),
         })
+    from utils.delivery_time_slots import delivery_time_slot_label
+
     payload = {
         'id': order.id,
         'order_number': order.order_number,
@@ -1136,6 +1139,8 @@ def _delivery_order_payload(order, viewer, deal):
         'delivery_photo_url': order.delivery_photo_url,
         'delivered_at': order.delivered_at.isoformat() if order.delivered_at else None,
         'third_party_note': order.third_party_note,
+        'delivery_time_slot': order.delivery_time_slot,
+        'delivery_time_slot_label': delivery_time_slot_label(order.delivery_time_slot),
         'notes': order.notes,
         'user': user,
         'address': address,

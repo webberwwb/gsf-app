@@ -108,12 +108,33 @@
             <p v-if="loadingAddresses" class="hint">加载地址中...</p>
             <p v-else-if="!selectedUser" class="hint">先选择顾客</p>
             <p v-else-if="addresses.length === 0" class="hint">该顾客没有配送地址。可先选自取，创建后再在订单里改地址。</p>
-            <select v-else v-model="addressId" class="text-input">
+            <select
+              v-else
+              :value="addressId"
+              class="text-input"
+              @change="onAddressChange($event.target.value)"
+            >
               <option :value="null" disabled>选择地址</option>
               <option v-for="address in addresses" :key="address.id" :value="address.id">
                 {{ formatAddress(address) }}
               </option>
             </select>
+          </div>
+          <div v-if="deliveryMethod === 'delivery'" class="field">
+            <label class="field-label">配送时段</label>
+            <div class="choice-row slot-choice-row">
+              <label v-for="slot in deliveryTimeSlots" :key="slot.id" class="slot-choice">
+                <input
+                  type="radio"
+                  :checked="deliveryTimeSlot === slot.id"
+                  :value="slot.id"
+                  name="admin_create_delivery_time_slot"
+                  @change="onDeliveryTimeSlotChange(slot.id)"
+                />
+                <span>{{ slot.label }}（{{ slot.subtitle }}）</span>
+              </label>
+            </div>
+            <p class="hint">管理员不受邮编限制，可任选时段</p>
           </div>
           <div class="field">
             <label class="field-label">付款方式</label>
@@ -145,6 +166,13 @@
 import apiClient from '../api/client'
 import ProductVariantPicker from './ProductVariantPicker.vue'
 import { formatProductListPrice } from '../utils/productPriceDisplay'
+import { useModal } from '../composables/useModal'
+import {
+  allDeliveryTimeSlots,
+  DEFAULT_DELIVERY_TIME_SLOT,
+  DELIVERY_TIME_SLOT,
+  supportsAfternoonDelivery
+} from '@shared/order-pricing/deliveryTimeSlots.js'
 
 const STATUS_LABELS = {
   draft: '草稿',
@@ -159,6 +187,10 @@ const STATUS_LABELS = {
 export default {
   name: 'AdminCreateOrderModal',
   components: { ProductVariantPicker },
+  setup() {
+    const { warning } = useModal()
+    return { warning }
+  },
   props: {
     show: { type: Boolean, default: false },
     groupDeal: { type: Object, default: null }
@@ -181,6 +213,7 @@ export default {
       lines: [],
       lineKey: 0,
       deliveryMethod: 'pickup',
+      deliveryTimeSlot: DEFAULT_DELIVERY_TIME_SLOT,
       paymentMethod: 'cash',
       notes: '',
       submitting: false,
@@ -188,6 +221,9 @@ export default {
     }
   },
   computed: {
+    deliveryTimeSlots() {
+      return allDeliveryTimeSlots()
+    },
     dealStatusLabel() {
       return STATUS_LABELS[this.groupDeal?.status] || this.groupDeal?.status || ''
     },
@@ -217,6 +253,25 @@ export default {
   },
   methods: {
     formatProductListPrice,
+    warnIfOutsideAfternoonRegion(postalCode) {
+      if (supportsAfternoonDelivery(postalCode)) return
+      this.warning(
+        '该地址不在设置的下午配送区域内。您作为管理员可以跳过此限制，但需要确认配送安排。',
+        { title: '下午配送区域提示' }
+      )
+    },
+    onAddressChange(rawId) {
+      const id = rawId === '' || rawId === 'null' ? null : Number(rawId)
+      this.addressId = Number.isFinite(id) ? id : null
+      const address = this.addresses.find((addr) => addr.id === this.addressId)
+      this.warnIfOutsideAfternoonRegion(address?.postal_code)
+    },
+    onDeliveryTimeSlotChange(slotId) {
+      this.deliveryTimeSlot = slotId
+      if (slotId !== DELIVERY_TIME_SLOT.AFTERNOON) return
+      const address = this.addresses.find((addr) => addr.id === this.addressId)
+      this.warnIfOutsideAfternoonRegion(address?.postal_code)
+    },
     requestClose() {
       if (this.submitting) return
       this.$emit('close')
@@ -232,6 +287,7 @@ export default {
       this.showProductPicker = false
       this.lines = []
       this.deliveryMethod = 'pickup'
+      this.deliveryTimeSlot = DEFAULT_DELIVERY_TIME_SLOT
       this.paymentMethod = 'cash'
       this.notes = ''
       this.errorMessage = ''
@@ -412,6 +468,7 @@ export default {
       }
       if (this.deliveryMethod === 'delivery') {
         payload.address_id = this.addressId
+        payload.delivery_time_slot = this.deliveryTimeSlot || DEFAULT_DELIVERY_TIME_SLOT
       } else {
         payload.pickup_location = 'markham'
       }
@@ -581,8 +638,31 @@ export default {
 }
 
 .choice-row {
+  display: flex;
+  flex-wrap: wrap;
   margin-top: 8px;
   gap: 16px;
+}
+
+.slot-choice-row {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slot-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.slot-choice:has(input:checked) {
+  border-color: var(--md-primary, #F59B34);
+  background: rgba(245, 155, 52, 0.08);
+  font-weight: 600;
 }
 
 .result-list {

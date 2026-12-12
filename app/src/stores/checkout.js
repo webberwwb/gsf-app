@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { fetchShippingConfig } from '../utils/shipping'
 import { previewOrderTotals } from '../utils/orderPricing'
+import { DEFAULT_DELIVERY_TIME_SLOT } from '@shared/order-pricing/deliveryTimeSlots.js'
 
 export const useCheckoutStore = defineStore('checkout', {
   state: () => ({
@@ -9,6 +10,12 @@ export const useCheckoutStore = defineStore('checkout', {
     
     // Selected order items from GroupDealDetail
     orderItems: [],
+
+    /** Server draft / existing order id (save 1 or resume edit). */
+    orderId: null,
+
+    /** Status of order being edited (`draft` | `submitted` | …); null for brand-new checkout. */
+    editingOrderStatus: null,
     
     // Checkout form data
     paymentMethod: 'cash',
@@ -16,6 +23,7 @@ export const useCheckoutStore = defineStore('checkout', {
     selectedPickupLocation: 'markham',
     selectedAddressId: null,
     selectedAddress: null,
+    deliveryTimeSlot: DEFAULT_DELIVERY_TIME_SLOT,
     notes: '',
     
     // Shipping fee configuration
@@ -124,6 +132,21 @@ export const useCheckoutStore = defineStore('checkout', {
       if (method === 'pickup' && this.paymentMethod === 'card') {
         this.paymentMethod = 'cash'
       }
+      if (method === 'pickup') {
+        this.deliveryTimeSlot = DEFAULT_DELIVERY_TIME_SLOT
+      }
+    },
+
+    setOrderId(orderId) {
+      this.orderId = orderId || null
+    },
+
+    setEditingOrderStatus(status) {
+      this.editingOrderStatus = status || null
+    },
+
+    setDeliveryTimeSlot(slot) {
+      this.deliveryTimeSlot = slot || DEFAULT_DELIVERY_TIME_SLOT
     },
     
     /**
@@ -159,20 +182,37 @@ export const useCheckoutStore = defineStore('checkout', {
     clearCheckout() {
       this.deal = null
       this.orderItems = []
+      this.orderId = null
+      this.editingOrderStatus = null
       this.paymentMethod = 'cash'
       this.deliveryMethod = 'pickup'
       this.selectedPickupLocation = 'markham'
       this.selectedAddressId = null
       this.selectedAddress = null
+      this.deliveryTimeSlot = DEFAULT_DELIVERY_TIME_SLOT
       this.notes = ''
       this.storeCreditToApply = 0
     },
-    
+
+    /** API item rows for PATCH when editing an existing order. */
+    getItemsPayload() {
+      return this.orderItems.map(item => ({
+        product_id: item.product_id,
+        quantity: item.quantity,
+        pricing_type: item.pricing_type,
+        variant_id: item.variant_id ?? undefined,
+        accept_substitute: item.accept_substitute,
+        cutting: !!item.cutting
+      }))
+    },
+
     /**
-     * Get order data for API submission
+     * Payload for draft create (save 1) — items only; settings applied on submit.
      */
-    getOrderData() {
+    getDraftCreateData() {
       return {
+        group_deal_id: this.deal?.id,
+        draft: true,
         items: this.orderItems.map(item => ({
           product_id: item.product_id,
           quantity: item.quantity,
@@ -181,12 +221,26 @@ export const useCheckoutStore = defineStore('checkout', {
           accept_substitute: item.accept_substitute,
           cutting: !!item.cutting
         })),
+      }
+    },
+    
+    /**
+     * Get order data for submit / update API
+     */
+    getOrderData() {
+      const data = {
         payment_method: this.paymentMethod,
         delivery_method: this.deliveryMethod,
-        address_id: this.deliveryMethod === 'delivery' ? this.selectedAddressId : null,
-        pickup_location: this.deliveryMethod === 'pickup' ? this.selectedPickupLocation : null,
         notes: this.notes.trim() || null
       }
+      if (this.deliveryMethod === 'delivery') {
+        data.address_id = this.selectedAddressId
+        data.delivery_time_slot = this.deliveryTimeSlot || DEFAULT_DELIVERY_TIME_SLOT
+      } else {
+        data.pickup_location = this.selectedPickupLocation
+        data.address_id = null
+      }
+      return data
     }
   }
 })

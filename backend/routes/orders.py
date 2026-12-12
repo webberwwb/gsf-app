@@ -8,8 +8,9 @@ from models.address import Address
 from datetime import datetime, timezone
 from models.base import utc_now
 from constants.status_enums import OrderStatus, PaymentStatus, DeliveryMethod, PaymentMethod, GroupDealStatus
-from schemas.order import CreateOrderSchema, UpdateOrderSchema
+from schemas.order import CreateOrderSchema, UpdateOrderSchema, SubmitOrderSchema
 from schemas.utils import validate_request
+from utils.delivery_time_slots import resolve_delivery_time_slot
 from decimal import Decimal
 from utils.stock_management import check_and_reserve_stock, restore_stock
 from utils.sales_stats import update_product_sales_stats
@@ -137,7 +138,7 @@ def get_user_orders():
         # Build query - filter out soft-deleted orders
         query = Order.query.filter_by(user_id=user_id).filter(Order.deleted_at.is_(None))
         
-        # Apply filters
+        # Apply filters (draft / 未提交订单 included in default list)
         if status_filter:
             query = query.filter(Order.status == status_filter)
         
@@ -230,9 +231,32 @@ def generate_order_number():
     random_suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
     return f'GSF-{timestamp}-{random_suffix}'
 
+def _apply_fulfillment_settings(order, user_id, delivery_method, address_id, pickup_location, slot_id):
+    """Set delivery/pickup fields and resolve delivery_time_slot. Returns error string or None."""
+    postal = None
+    if delivery_method == DeliveryMethod.DELIVERY.value:
+        address = Address.query.filter_by(id=address_id, user_id=user_id).first()
+        if not address:
+            return 'Address not found or does not belong to user'
+        postal = address.postal_code
+        order.delivery_method = DeliveryMethod.DELIVERY.value
+        order.address_id = address_id
+        order.pickup_location = None
+    else:
+        order.delivery_method = DeliveryMethod.PICKUP.value
+        order.address_id = None
+        order.pickup_location = pickup_location or 'markham'
+
+    resolved, slot_err = resolve_delivery_time_slot(slot_id, postal, order.delivery_method)
+    if slot_err:
+        return slot_err
+    order.delivery_time_slot = resolved
+    return None
+
+
 @orders_bp.route('/orders', methods=['POST'])
 def create_order():
-    """Create a new order. Same user may have multiple orders on one deal."""
+    """Create a new order. Pass draft=true for checkout entry (save 1)."""
     user_id, error_response, status_code = require_auth()
     if error_response:
         return error_response, status_code
@@ -245,11 +269,13 @@ def create_order():
         
         group_deal_id = validated_data['group_deal_id']
         items = validated_data['items']
+        is_draft = bool(validated_data.get('draft'))
         delivery_method = validated_data['delivery_method']
         address_id = validated_data.get('address_id')
         pickup_location = validated_data.get('pickup_location')
         payment_method = validated_data['payment_method']
         notes = validated_data.get('notes')  # User custom notes
+        slot_id = validated_data.get('delivery_time_slot')
         
         referral_raw = validated_data.get('referral_code')
         store_credit_raw = validated_data.get('store_credit_to_apply')
@@ -264,8 +290,48 @@ def create_order():
         now = utc_now()
         if group_deal.order_end_date and group_deal.order_end_date < now:
             return jsonify({'error': 'This group deal is no longer accepting orders'}), 400
-        
-        # Allow multiple orders per group deal - users can place multiple orders
+
+        # Reuse an open draft for this user+deal on checkout re-entry
+        if is_draft:
+            existing_draft = Order.query.filter(
+                Order.user_id == user_id,
+                Order.group_deal_id == group_deal_id,
+                Order.status == OrderStatus.DRAFT.value,
+                Order.deleted_at.is_(None),
+            ).order_by(Order.created_at.desc()).first()
+            if existing_draft:
+                items_changed, item_err = apply_customer_item_delta(
+                    existing_draft, items, buyer_user_id=user_id
+                )
+                if item_err:
+                    db.session.rollback()
+                    return jsonify({'error': item_err}), 400
+                user_row = User.query.filter_by(id=user_id).with_for_update().first()
+                if not user_row:
+                    return jsonify({'error': 'User not found'}), 404
+                try:
+                    _apply_store_credit_and_recalc(existing_draft, user_row, Decimal('0'))
+                except ValueError as e:
+                    db.session.rollback()
+                    return jsonify({'error': str(e)}), 400
+                db.session.commit()
+                return jsonify({
+                    'order': _serialize_customer_order(existing_draft),
+                    'message': 'Draft order ready',
+                    'is_new': False,
+                    'is_draft': True,
+                }), 200
+
+        # Draft create always starts as pickup/cash; settings applied on submit
+        if is_draft:
+            delivery_method = DeliveryMethod.PICKUP.value
+            address_id = None
+            pickup_location = pickup_location or 'markham'
+            payment_method = PaymentMethod.CASH.value
+            notes = None
+            referral_raw = None
+            store_credit_raw = None
+            slot_id = None
         
         # Check and reserve stock (with row-level locking for concurrency safety)
         stock_available, error_msg = check_and_reserve_stock(group_deal_id, items)
@@ -273,10 +339,12 @@ def create_order():
             return jsonify({'error': error_msg}), 400
         
         # Verify address belongs to user if delivery method is selected
+        postal = None
         if delivery_method == DeliveryMethod.DELIVERY.value:
             address = Address.query.filter_by(id=address_id, user_id=user_id).first()
             if not address:
                 return jsonify({'error': 'Address not found or does not belong to user'}), 404
+            postal = address.postal_code
         
         try:
             order_items, subtotal = priced_items_from_request(
@@ -288,6 +356,147 @@ def create_order():
         user_row = User.query.filter_by(id=user_id).with_for_update().first()
         if not user_row:
             return jsonify({'error': 'User not found'}), 404
+
+        if not is_draft:
+            pay_err = payment_method_error(
+                delivery_method,
+                payment_method,
+                user_row,
+                online_payment_enabled=bool(group_deal.online_payment_enabled),
+                delivery_consented=bool(validated_data.get('delivery_consent')),
+            )
+            if pay_err:
+                db.session.rollback()
+                return jsonify({'error': pay_err}), 400
+
+            if referral_raw and not user_row.referred_by_user_id:
+                ok, err = referral_service.try_bind_referral(user_row, referral_raw)
+                if not ok:
+                    db.session.rollback()
+                    return jsonify({'error': err}), 400
+                db.session.refresh(user_row)
+
+        order_number = generate_order_number()
+
+        if payment_method not in PaymentMethod.get_all_values():
+            payment_method = PaymentMethod.CASH.value
+
+        resolved_slot, slot_err = resolve_delivery_time_slot(slot_id, postal, delivery_method)
+        if slot_err:
+            db.session.rollback()
+            return jsonify({'error': slot_err}), 400
+
+        order = Order(
+            user_id=user_id,
+            group_deal_id=group_deal_id,
+            address_id=address_id if delivery_method == DeliveryMethod.DELIVERY.value else None,
+            delivery_method=delivery_method,
+            pickup_location=pickup_location if delivery_method == DeliveryMethod.PICKUP.value else None,
+            delivery_time_slot=resolved_slot,
+            order_number=order_number,
+            subtotal=Decimal('0'),
+            tax=Decimal('0'),
+            shipping_fee=Decimal('0'),
+            total=Decimal('0'),
+            points_earned=0,
+            payment_method=payment_method,
+            payment_status='unpaid',
+            pickup_status='pending',
+            status=OrderStatus.DRAFT.value if is_draft else OrderStatus.SUBMITTED.value,
+            notes=notes,
+            store_credit_applied=Decimal('0'),
+        )
+
+        db.session.add(order)
+        db.session.flush()
+
+        create_order_item_rows(order.id, order_items, db.session)
+
+        try:
+            _apply_store_credit_and_recalc(order, user_row, store_credit_raw)
+        except ValueError as e:
+            db.session.rollback()
+            return jsonify({'error': str(e)}), 400
+        
+        # Commit transaction
+        db.session.commit()
+
+        # Drafts do not count toward sales stats until submit
+        if not is_draft:
+            try:
+                update_product_sales_stats(order)
+            except Exception as e:
+                current_app.logger.warning(f'Failed to update sales stats: {e}')
+        
+        # Return created order
+        order_dict = _serialize_customer_order(order)
+        
+        return jsonify({
+            'order': order_dict,
+            'message': 'Draft order created' if is_draft else 'Order created successfully',
+            'is_new': True,
+            'is_draft': is_draft,
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.error(f'Error creating order: {e}', exc_info=True)
+        return jsonify({
+            'error': 'Failed to create order',
+            'message': str(e)
+        }), 500
+
+
+@orders_bp.route('/orders/<int:order_id>/submit', methods=['POST'])
+def submit_order(order_id):
+    """Save 2: apply checkout settings and promote draft → submitted."""
+    user_id, error_response, status_code = require_auth()
+    if error_response:
+        return error_response, status_code
+
+    try:
+        order = Order.query.filter(Order.id == order_id, Order.deleted_at.is_(None)).first()
+        if not order:
+            return jsonify({'error': 'Order not found'}), 404
+        if not can_access_order(user_id, order):
+            return jsonify({'error': 'Access denied'}), 403
+        if order.status != OrderStatus.DRAFT.value:
+            return jsonify({'error': '订单已提交'}), 400
+
+        validated_data, error_response, status_code = validate_request(SubmitOrderSchema)
+        if error_response:
+            return error_response, status_code
+
+        group_deal = GroupDeal.query.filter(
+            GroupDeal.id == order.group_deal_id,
+            GroupDeal.deleted_at.is_(None),
+        ).first()
+        if not group_deal:
+            return jsonify({'error': 'Group deal not found'}), 404
+
+        now = utc_now()
+        if group_deal.order_end_date and group_deal.order_end_date < now:
+            return jsonify({'error': 'This group deal is no longer accepting orders'}), 400
+
+        delivery_method = validated_data['delivery_method']
+        address_id = validated_data.get('address_id')
+        pickup_location = validated_data.get('pickup_location')
+        payment_method = validated_data['payment_method']
+        notes = validated_data.get('notes')
+        slot_id = validated_data.get('delivery_time_slot')
+        referral_raw = validated_data.get('referral_code')
+        store_credit_raw = validated_data.get('store_credit_to_apply')
+
+        user_row = User.query.filter_by(id=user_id).with_for_update().first()
+        if not user_row:
+            return jsonify({'error': 'User not found'}), 404
+
+        fulfill_err = _apply_fulfillment_settings(
+            order, user_id, delivery_method, address_id, pickup_location, slot_id
+        )
+        if fulfill_err:
+            db.session.rollback()
+            return jsonify({'error': fulfill_err}), 400
 
         pay_err = payment_method_error(
             delivery_method,
@@ -307,77 +516,52 @@ def create_order():
                 return jsonify({'error': err}), 400
             db.session.refresh(user_row)
 
-        order_number = generate_order_number()
-
         if payment_method not in PaymentMethod.get_all_values():
             payment_method = PaymentMethod.CASH.value
+        order.payment_method = payment_method
+        if 'notes' in validated_data:
+            order.notes = notes
 
-        order = Order(
-            user_id=user_id,
-            group_deal_id=group_deal_id,
-            address_id=address_id,
-            delivery_method=delivery_method,
-            pickup_location=pickup_location if delivery_method == DeliveryMethod.PICKUP.value else None,
-            order_number=order_number,
-            subtotal=Decimal('0'),
-            tax=Decimal('0'),
-            shipping_fee=Decimal('0'),
-            total=Decimal('0'),
-            points_earned=0,
-            payment_method=payment_method,
-            payment_status='unpaid',
-            pickup_status='pending',
-            status='submitted',
-            notes=notes,
-            store_credit_applied=Decimal('0'),
-        )
+        # Draft did not occupy stock — reserve now on submit
+        items_to_reserve = [
+            {'product_id': item.product_id, 'quantity': item.quantity, 'variant_id': item.variant_id}
+            for item in order.items
+        ]
+        stock_ok, stock_err = check_and_reserve_stock(order.group_deal_id, items_to_reserve)
+        if not stock_ok:
+            db.session.rollback()
+            return jsonify({'error': stock_err}), 400
 
-        db.session.add(order)
-        db.session.flush()
+        order.status = OrderStatus.SUBMITTED.value
+        order.updated_at = utc_now()
 
-        create_order_item_rows(order.id, order_items, db.session)
-
+        credit_service.refund_order_store_credit(order, user_row)
         try:
             _apply_store_credit_and_recalc(order, user_row, store_credit_raw)
         except ValueError as e:
             db.session.rollback()
             return jsonify({'error': str(e)}), 400
-        
-        # Commit transaction
+
         db.session.commit()
-        
-        # Update product sales stats
+        db.session.refresh(order)
+
         try:
             update_product_sales_stats(order)
         except Exception as e:
             current_app.logger.warning(f'Failed to update sales stats: {e}')
-        
-        # Return created order
-        order_dict = order.to_dict()
-        
-        # Get group deal info
-        order_dict['group_deal'] = {
-            'id': group_deal.id,
-            'title': group_deal.title,
-            'description': group_deal.description,
-            'pickup_date': group_deal.pickup_date.isoformat() if group_deal.pickup_date else None
-        }
-        
-        # Get order items with product details
-        order_dict['items'] = enrich_order_items(order.items)
-        
+
         return jsonify({
-            'order': order_dict,
-            'message': 'Order created successfully',
-            'is_new': True
-        }), 201
-        
+            'order': _serialize_customer_order(order),
+            'message': 'Order submitted successfully',
+            'is_new': True,
+        }), 200
+
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f'Error creating order: {e}', exc_info=True)
+        current_app.logger.error(f'Error submitting order: {e}', exc_info=True)
         return jsonify({
-            'error': 'Failed to create order',
-            'message': str(e)
+            'error': 'Failed to submit order',
+            'message': str(e),
         }), 500
 
 @orders_bp.route('/orders/<int:order_id>/cancel', methods=['POST'])
@@ -402,8 +586,8 @@ def cancel_order(order_id):
         if order.status == OrderStatus.CANCELLED.value:
             return jsonify({'error': '订单已取消'}), 400
         
-        # User can only cancel if order status is 'submitted'
-        if order.status != 'submitted':
+        # User can only cancel draft or submitted orders
+        if order.status not in (OrderStatus.DRAFT.value, OrderStatus.SUBMITTED.value):
             return jsonify({'error': '订单已确认，无法取消'}), 400
         
         # Get group deal for response (excluding soft-deleted)
@@ -540,18 +724,21 @@ def update_order(order_id):
         if not group_deal:
             return jsonify({'error': 'Group deal not found'}), 404
         
+        raw_body = request.get_json(silent=True) or {}
+        provided_keys = set(raw_body.keys())
+
         validated_data, error_response, status_code = validate_request(UpdateOrderSchema)
         if error_response:
             return error_response, status_code
         
-        items = validated_data.get('items') or None
+        items = validated_data.get('items') if 'items' in provided_keys else None
         if items is not None and len(items) == 0:
             items = None
         wants_item_edit = items is not None
 
         if wants_item_edit:
             if not OrderStatus.can_user_edit_products(order.status, group_deal):
-                if order.status != OrderStatus.SUBMITTED.value:
+                if order.status not in (OrderStatus.DRAFT.value, OrderStatus.SUBMITTED.value):
                     return jsonify({'error': '订单已确认，不可修改商品'}), 400
                 return jsonify({'error': '团购已截单，无法修改商品'}), 400
         elif not OrderStatus.can_user_edit_settings(order.status):
@@ -561,17 +748,33 @@ def update_order(order_id):
                 return jsonify({'error': '订单已完成，无法修改'}), 400
             return jsonify({'error': '订单无法修改'}), 400
 
-        delivery_method = validated_data.get('delivery_method') or order.delivery_method or DeliveryMethod.PICKUP.value
-        address_id = validated_data.get('address_id')
-        if 'address_id' not in validated_data:
-            address_id = order.address_id
-        pickup_location = validated_data.get('pickup_location')
-        payment_method = validated_data.get('payment_method')
-        notes = validated_data.get('notes')
+        delivery_method = (
+            validated_data['delivery_method']
+            if 'delivery_method' in provided_keys
+            else (order.delivery_method or DeliveryMethod.PICKUP.value)
+        )
+        address_id = validated_data.get('address_id') if 'address_id' in provided_keys else order.address_id
+        pickup_location = (
+            validated_data.get('pickup_location')
+            if 'pickup_location' in provided_keys
+            else order.pickup_location
+        )
+        payment_method = (
+            validated_data.get('payment_method')
+            if 'payment_method' in provided_keys
+            else order.payment_method
+        )
+        notes = validated_data.get('notes') if 'notes' in provided_keys else order.notes
+        slot_id = (
+            validated_data.get('delivery_time_slot')
+            if 'delivery_time_slot' in provided_keys
+            else order.delivery_time_slot
+        )
         
-        referral_raw = validated_data.get('referral_code')
-        store_credit_raw = validated_data.get('store_credit_to_apply')
-        if store_credit_raw is None:
+        referral_raw = validated_data.get('referral_code') if 'referral_code' in provided_keys else None
+        if 'store_credit_to_apply' in provided_keys:
+            store_credit_raw = validated_data.get('store_credit_to_apply')
+        else:
             store_credit_raw = order.store_credit_applied
         
         user_row = User.query.filter_by(id=user_id).with_for_update().first()
@@ -585,21 +788,34 @@ def update_order(order_id):
                 return jsonify({'error': err}), 400
         db.session.refresh(user_row)
 
-        if delivery_method == DeliveryMethod.DELIVERY.value:
-            address = Address.query.filter_by(id=address_id, user_id=user_id).first()
-            if not address:
-                return jsonify({'error': 'Address not found or does not belong to user'}), 404
-        already_delivery = order.delivery_method == DeliveryMethod.DELIVERY.value
-        pay_err = payment_method_error(
-            delivery_method,
-            payment_method or order.payment_method,
-            user_row,
-            online_payment_enabled=bool(group_deal.online_payment_enabled),
-            delivery_consented=bool(validated_data.get('delivery_consent')) or already_delivery,
+        fulfill_err = _apply_fulfillment_settings(
+            order, user_id, delivery_method, address_id, pickup_location, slot_id
         )
-        if pay_err:
+        if fulfill_err:
             db.session.rollback()
-            return jsonify({'error': pay_err}), 400
+            return jsonify({'error': fulfill_err}), 400
+
+        already_delivery = order.delivery_method == DeliveryMethod.DELIVERY.value
+        delivery_consented = (
+            bool(validated_data.get('delivery_consent'))
+            if 'delivery_consent' in provided_keys
+            else already_delivery
+        ) or already_delivery
+        # Draft may still be incomplete; only enforce payment rules when changing payment/delivery
+        settings_touched = bool(provided_keys & {
+            'delivery_method', 'address_id', 'payment_method', 'delivery_consent', 'delivery_time_slot',
+        })
+        if settings_touched and order.status != OrderStatus.DRAFT.value:
+            pay_err = payment_method_error(
+                delivery_method,
+                payment_method or order.payment_method,
+                user_row,
+                online_payment_enabled=bool(group_deal.online_payment_enabled),
+                delivery_consented=delivery_consented,
+            )
+            if pay_err:
+                db.session.rollback()
+                return jsonify({'error': pay_err}), 400
 
         items_changed = False
         if wants_item_edit:
@@ -627,11 +843,7 @@ def update_order(order_id):
                     actor_user_id=user_id,
                 )
 
-        order.delivery_method = delivery_method
-        order.address_id = address_id
-        if 'pickup_location' in validated_data:
-            order.pickup_location = pickup_location if delivery_method == DeliveryMethod.PICKUP.value else None
-        if 'notes' in validated_data:
+        if 'notes' in provided_keys:
             order.notes = notes
         if payment_method and payment_method in PaymentMethod.get_all_values():
             order.payment_method = payment_method
@@ -646,7 +858,7 @@ def update_order(order_id):
         db.session.commit()
         db.session.refresh(order)
         
-        if items_changed:
+        if items_changed and order.status != OrderStatus.DRAFT.value:
             try:
                 update_product_sales_stats(order)
             except Exception as e:

@@ -34,6 +34,7 @@
         
         <select v-model="statusFilter" class="filter-select">
           <option value="">全部状态</option>
+          <option value="draft">未提交订单</option>
           <option value="submitted">已提交订单</option>
           <option value="confirmed">已确认订单</option>
           <option value="preparing">正在配货</option>
@@ -836,6 +837,7 @@ export default {
     
     getStatusText(status) {
       const statusMap = {
+        'draft': '未提交订单',
         'submitted': '已提交订单',
         'confirmed': '已确认订单',
         'preparing': '正在配货',

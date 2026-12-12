@@ -98,6 +98,7 @@
               <h4 class="customer-name">{{ displayName(order) }}</h4>
             </div>
             <AddressDetails class="address" :address="order.address" />
+            <p v-if="order.delivery_time_slot_label" class="slot-label">配送时段 {{ order.delivery_time_slot_label }}</p>
             <p v-if="displayContact(order)" class="contact">
               <a v-if="accountPhone(order)" class="tel-link" :href="`tel:${accountPhone(order)}`">账号 {{ accountPhone(order) }}</a>
               <span v-if="order.user?.wechat">微信 {{ order.user.wechat }}</span>
@@ -125,6 +126,7 @@
               <span v-if="orderStatusChip(order)" class="status-chip" :class="order.status">{{ orderStatusChip(order) }}</span>
             </div>
             <AddressDetails class="address" :address="order.address" />
+            <p v-if="order.delivery_time_slot_label" class="slot-label">配送时段 {{ order.delivery_time_slot_label }}</p>
             <p v-if="displayContact(order)" class="contact">
               <a v-if="accountPhone(order)" class="tel-link" :href="`tel:${accountPhone(order)}`">账号 {{ accountPhone(order) }}</a>
               <span v-if="order.user?.wechat">微信 {{ order.user.wechat }}</span>
@@ -195,6 +197,7 @@
               <span v-if="orderStatusChip(order)" class="status-chip" :class="order.status">{{ orderStatusChip(order) }}</span>
             </div>
             <AddressDetails class="address" :address="order.address" />
+            <p v-if="order.delivery_time_slot_label" class="slot-label">配送时段 {{ order.delivery_time_slot_label }}</p>
             <p v-if="displayContact(order)" class="contact">
               <a v-if="accountPhone(order)" class="tel-link" :href="`tel:${accountPhone(order)}`">账号 {{ accountPhone(order) }}</a>
               <span v-if="order.user?.wechat">微信 {{ order.user.wechat }}</span>
@@ -930,6 +933,12 @@ export default {
   line-height: 1.45;
   overflow-wrap: break-word;
   word-break: break-word;
+}
+.slot-label {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--md-primary, #f59b34);
 }
 .address {
   color: var(--md-on-surface);

@@ -437,6 +437,36 @@
               </div>
             </div>
           </button>
+
+          <div
+            class="delivery-slot-selection"
+            :class="{ 'slot-highlight': slotSectionHighlight }"
+          >
+            <div class="selection-subtitle-row">
+              <h4 class="selection-subtitle">配送时段</h4>
+              <AfternoonDeliveryBadge />
+            </div>
+            <div class="delivery-slots">
+              <button
+                v-for="slot in availableTimeSlots"
+                :key="slot.id"
+                type="button"
+                @click="canEditPaymentDelivery && !slot.disabled && (deliveryTimeSlot = slot.id)"
+                :disabled="!canEditPaymentDelivery || slot.disabled"
+                :class="['pickup-location-card', 'delivery-slot-card', { active: deliveryTimeSlot === slot.id && !slot.disabled, disabled: !canEditPaymentDelivery || slot.disabled }]"
+              >
+                <div class="location-content">
+                  <h5>{{ slot.label }}</h5>
+                  <p>{{ slot.disabled ? '该地址不支持下午配送' : slot.subtitle }}</p>
+                </div>
+                <div class="location-check">
+                  <svg v-if="deliveryTimeSlot === slot.id && !slot.disabled" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                </div>
+              </button>
+            </div>
+          </div>
         </div>
         <div v-if="order.delivery_photo_url" class="delivery-photo-block">
           <button type="button" class="delivery-photo-btn" @click="viewingPhoto = order.delivery_photo_url">
@@ -725,7 +755,7 @@
     <div v-if="order && deal && canUpdateOrder" class="update-order-section">
       <div class="order-actions">
         <button @click="updateOrder" class="update-order-btn" :disabled="saving || (!hasSelectedItems() && canEditProducts)">
-          {{ saving ? '保存中...' : '更新订单' }}
+          {{ saving ? '保存中...' : (order.status === 'draft' ? '继续下单' : '更新订单') }}
         </button>
         <button v-if="canCancelOrder" @click="confirmCancelOrder" class="cancel-order-btn" :disabled="saving || cancelling">
           {{ cancelling ? '取消中...' : '取消订单' }}
@@ -908,6 +938,7 @@ import OrderLineDisplay from '../components/OrderLineDisplay.vue'
 import CardSetupModal from '../components/CardSetupModal.vue'
 import DeliveryConsentModal from '../components/DeliveryConsentModal.vue'
 import DeliveryAgreementLink from '../components/DeliveryAgreementLink.vue'
+import AfternoonDeliveryBadge from '../components/AfternoonDeliveryBadge.vue'
 import ProductThumb from '../components/ProductThumb.vue'
 import deliveryConsentGate from '../mixins/deliveryConsentGate'
 import {
@@ -935,6 +966,12 @@ import {
 } from '../utils/orderItemPricing'
 import { canUserEditProducts, canUserEditSettings } from '@shared/status-enums.js'
 import {
+  availableDeliveryTimeSlots,
+  DEFAULT_DELIVERY_TIME_SLOT,
+  DELIVERY_TIME_SLOT
+} from '@shared/order-pricing/deliveryTimeSlots.js'
+import { shouldUseTwoStepEdit, twoStepEditPath } from '../utils/resumeOrderCheckout'
+import {
   formatMoney,
   formatMoneyDisplay,
   formatProductListPrice,
@@ -956,7 +993,8 @@ export default {
     OrderLineDisplay,
     CardSetupModal,
     DeliveryConsentModal,
-    DeliveryAgreementLink
+    DeliveryAgreementLink,
+    AfternoonDeliveryBadge
   },
   mixins: [deliveryConsentGate],
   data() {
@@ -971,6 +1009,7 @@ export default {
       selectedPickupLocation: 'markham',
       selectedAddressId: null,
       selectedAddress: null,
+      deliveryTimeSlot: DEFAULT_DELIVERY_TIME_SLOT,
       notes: '',
       showProductModal: false,
       selectedProduct: null,
@@ -997,7 +1036,9 @@ export default {
       bindingCard: false,
       cardSetupError: null,
       showCardSetup: false,
-      cardPrivacyNote: CARD_PRIVACY_NOTE
+      cardPrivacyNote: CARD_PRIVACY_NOTE,
+      slotSectionHighlight: false,
+      slotHighlightTimer: null
     }
   },
   setup() {
@@ -1070,10 +1111,12 @@ export default {
         && Boolean(this.order.stripe_payment_link_url)
     },
     canCancelOrder() {
-      // Can cancel order only when status is 'submitted'
-      // Cannot cancel when: confirmed, preparing, ready_for_pickup, out_for_delivery, completed, cancelled
+      // Can cancel draft or submitted orders
       if (!this.order) return false
-      return this.order.status === 'submitted'
+      return this.order.status === 'submitted' || this.order.status === 'draft'
+    },
+    availableTimeSlots() {
+      return availableDeliveryTimeSlots(this.selectedAddress?.postal_code)
     },
     canUpdateOrder() {
       return this.canEditPaymentDelivery
@@ -1201,6 +1244,11 @@ export default {
     maxStoreCreditApplicable() {
       this.syncStoreCreditPreview()
     },
+    selectedAddress: {
+      handler(_address, prevAddress) {
+        this.clampDeliveryTimeSlotToAddress({ notify: !!prevAddress })
+      }
+    },
     'currentUser.referred_by_user_id'(id) {
       if (id) {
         this.referralFeedback = null
@@ -1218,6 +1266,10 @@ export default {
     if (this.referralBindTimer) {
       clearTimeout(this.referralBindTimer)
       this.referralBindTimer = null
+    }
+    if (this.slotHighlightTimer) {
+      clearTimeout(this.slotHighlightTimer)
+      this.slotHighlightTimer = null
     }
   },
   async mounted() {
@@ -1250,6 +1302,15 @@ export default {
         const orderId = this.$route.params.id
         const response = await apiClient.get(`/orders/${orderId}`)
         this.order = response.data.order
+
+        // Product-editable drafts / submitted orders use create-order two-step UX
+        if (shouldUseTwoStepEdit(this.order)) {
+          const path = twoStepEditPath(this.order)
+          if (path) {
+            await this.$router.replace(path)
+            return
+          }
+        }
         
         // Load group deal
         if (this.order.group_deal && this.order.group_deal.id) {
@@ -1273,6 +1334,7 @@ export default {
         }
         this.selectedPickupLocation = this.order.pickup_location || 'markham'
         this.selectedAddressId = this.order.address_id || null
+        this.deliveryTimeSlot = this.order.delivery_time_slot || DEFAULT_DELIVERY_TIME_SLOT
         this.notes = this.order.notes || ''
         
         // Load address if delivery
@@ -1426,6 +1488,7 @@ export default {
     },
     getStatusLabel(status) {
       const labels = {
+        'draft': '未提交订单',
         'submitted': '已提交订单',
         'confirmed': '已确认订单',
         'preparing': '正在配货',
@@ -1439,6 +1502,7 @@ export default {
     },
     getStatusClass(status) {
       const classes = {
+        'draft': 'draft',
         'submitted': 'pending',
         'confirmed': 'confirmed',
         'preparing': 'processing',
@@ -1790,6 +1854,9 @@ export default {
           pickup_location: this.deliveryMethod === 'pickup' ? this.selectedPickupLocation : null,
           notes: this.notes.trim() || null
         }
+        if (this.deliveryMethod === 'delivery') {
+          orderData.delivery_time_slot = this.deliveryTimeSlot || DEFAULT_DELIVERY_TIME_SLOT
+        }
         if (this.canEditProducts && orderItemSelectionChanged(this.order.items, orderItems)) {
           orderData.items = orderItems
         }
@@ -1802,8 +1869,19 @@ export default {
         }
         const useCredit = this.applyStoreCredit ? Number(this.maxStoreCreditApplicable) || 0 : 0
         orderData.store_credit_to_apply = formatOrderMoney2(useCredit)
-        
-        const response = await apiClient.patch(`/orders/${this.order.id}`, orderData)
+
+        const isDraft = this.order.status === 'draft'
+        let response
+        if (isDraft) {
+          // Persist item edits first, then promote draft → submitted
+          if (orderData.items) {
+            await apiClient.patch(`/orders/${this.order.id}`, { items: orderData.items })
+            delete orderData.items
+          }
+          response = await apiClient.post(`/orders/${this.order.id}/submit`, orderData)
+        } else {
+          response = await apiClient.patch(`/orders/${this.order.id}`, orderData)
+        }
         
         // Update local order data with response
         const updatedOrder = response.data.order
@@ -1837,6 +1915,7 @@ export default {
         this.deliveryMethod = updatedOrder.delivery_method || 'pickup'
         this.selectedPickupLocation = updatedOrder.pickup_location || 'markham'
         this.selectedAddressId = updatedOrder.address_id || null
+        this.deliveryTimeSlot = updatedOrder.delivery_time_slot || DEFAULT_DELIVERY_TIME_SLOT
         this.notes = updatedOrder.notes || ''
         
         // Update address if delivery method is delivery
@@ -1858,7 +1937,7 @@ export default {
         await this.refreshReferralInviteUiGate()
         this.syncPromoUiFromLoadedOrder()
         
-        await this.success('订单已更新')
+        await this.success(isDraft ? '订单已提交' : '订单已更新')
       } catch (error) {
         const errorMsg = error.response?.data?.message || error.response?.data?.error || '更新订单失败'
         await this.showError(errorMsg)
@@ -1894,6 +1973,31 @@ export default {
     },
     closeAddressModal() {
       this.showAddressModal = false
+    },
+    clampDeliveryTimeSlotToAddress({ notify = false } = {}) {
+      const afternoonDisabled = this.availableTimeSlots.some(
+        (s) => s.id === DELIVERY_TIME_SLOT.AFTERNOON && s.disabled
+      )
+      if (this.deliveryTimeSlot !== DELIVERY_TIME_SLOT.AFTERNOON || !afternoonDisabled) {
+        return false
+      }
+      this.deliveryTimeSlot = DEFAULT_DELIVERY_TIME_SLOT
+      this.pulseSlotSectionHighlight()
+      if (notify) {
+        this.warning(
+          '当前地址不支持下午配送（13:30-17:30），已自动改为晚间档（17:30-22:00）。请确认配送时段。',
+          { title: '配送时段已调整' }
+        )
+      }
+      return true
+    },
+    pulseSlotSectionHighlight() {
+      this.slotSectionHighlight = true
+      if (this.slotHighlightTimer) clearTimeout(this.slotHighlightTimer)
+      this.slotHighlightTimer = setTimeout(() => {
+        this.slotSectionHighlight = false
+        this.slotHighlightTimer = null
+      }, 2800)
     },
     selectAddress(address) {
       if (!this.canEditPaymentDelivery) return
@@ -2201,6 +2305,11 @@ export default {
   font-size: var(--md-label-size);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.status-badge.draft {
+  background: rgba(245, 155, 52, 0.18);
+  color: #c45f00;
 }
 
 .status-badge.pending {
@@ -3028,6 +3137,44 @@ export default {
 
 .pickup-location-selection {
   margin-top: var(--md-spacing-lg);
+}
+
+.delivery-slot-selection {
+  margin-top: var(--md-spacing-lg);
+  border-radius: var(--md-radius-md);
+  transition: box-shadow 0.3s ease, background 0.3s ease;
+}
+
+.delivery-slot-selection.slot-highlight {
+  animation: slotSectionPulse 2.6s ease;
+  background: rgba(245, 155, 52, 0.08);
+  box-shadow: 0 0 0 2px rgba(245, 155, 52, 0.45);
+}
+
+@keyframes slotSectionPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(245, 155, 52, 0.25); }
+  30%, 60% { box-shadow: 0 0 0 3px rgba(245, 155, 52, 0.55); }
+}
+
+.selection-subtitle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--md-spacing-md);
+}
+
+.selection-subtitle-row .selection-subtitle {
+  margin-bottom: 0;
+}
+
+.delivery-slots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--md-spacing-sm);
+}
+
+.delivery-slot-card {
+  width: 100%;
 }
 
 .selection-subtitle {

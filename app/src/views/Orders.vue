@@ -67,6 +67,12 @@
                 </svg>
                 取货日期: {{ formatPickupDate(order.group_deal.pickup_date) }}
               </span>
+              <span
+                v-if="order.delivery_method === 'delivery' && order.delivery_time_slot"
+                class="date-item"
+              >
+                配送时段: {{ deliverySlotLabel(order.delivery_time_slot) }}
+              </span>
             </div>
           </div>
 
@@ -242,10 +248,10 @@
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                     </svg>
-                    修改订单
+                    {{ order.status === 'draft' ? '继续下单' : '修改订单' }}
                   </button>
                   <button
-                    v-if="order.status === 'submitted'"
+                    v-if="order.status === 'submitted' || order.status === 'draft'"
                     @click.stop="confirmCancelOrder(order)"
                     class="cancel-order-btn-small"
                   >
@@ -370,6 +376,8 @@ import OrderLineDisplay from '../components/OrderLineDisplay.vue'
 import ProductThumb from '../components/ProductThumb.vue'
 import { toOrderLineDisplay } from '../utils/orderItemPricing'
 import { customerPaymentDisplay, orderCardLabel } from '../utils/stripeCard'
+import { deliveryTimeSlotLabel } from '@shared/order-pricing/deliveryTimeSlots.js'
+import { shouldUseTwoStepEdit, twoStepEditPath } from '../utils/resumeOrderCheckout'
 
 export default {
   name: 'Orders',
@@ -387,6 +395,7 @@ export default {
       activeTab: 'all',
       tabs: [
         { key: 'all', label: '全部' },
+        { key: 'draft', label: '未提交订单' },
         { key: 'pending', label: '待处理' },
         { key: 'confirmed', label: '已确认' },
         { key: 'completed', label: '已完成' },
@@ -415,6 +424,9 @@ export default {
     filteredOrders() {
       if (this.activeTab === 'all') {
         return this.orders
+      }
+      if (this.activeTab === 'pending') {
+        return this.orders.filter((order) => order.status === 'submitted')
       }
       return this.orders.filter(order => order.status === this.activeTab)
     }
@@ -485,8 +497,12 @@ export default {
     formatPickupDate(dateString) {
       return formatPickupDateTime_CN(dateString)
     },
+    deliverySlotLabel(slot) {
+      return deliveryTimeSlotLabel(slot)
+    },
     getStatusLabel(status) {
       const labels = {
+        'draft': '未提交订单',
         'submitted': '已提交订单',
         'confirmed': '已确认订单',
         'preparing': '正在配货',
@@ -504,6 +520,7 @@ export default {
     },
     getStatusClass(status) {
       const classes = {
+        'draft': 'draft',
         'submitted': 'pending',
         'confirmed': 'confirmed',
         'preparing': 'processing',
@@ -586,7 +603,13 @@ export default {
       }
     },
     viewOrderDetail(order) {
-      // Navigate to order detail page
+      if (shouldUseTwoStepEdit(order)) {
+        const path = twoStepEditPath(order)
+        if (path) {
+          this.$router.push(path)
+          return
+        }
+      }
       this.$router.push(`/orders/${order.id}`)
     },
     formatPickupLocation(location) {
@@ -1000,6 +1023,11 @@ export default {
   font-size: calc(var(--md-label-size) + 2px);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.status-badge.draft {
+  background: rgba(245, 155, 52, 0.18);
+  color: #c45f00;
 }
 
 .status-badge.pending {

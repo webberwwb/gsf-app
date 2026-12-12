@@ -401,6 +401,68 @@ def test_cancel_and_reactivate_return_edit_flags(app, db_session):
     assert live['group_deal']['status'] == 'active'
 
 
+def test_draft_order_does_not_occupy_stock_until_submit(app, db_session):
+    user = _user('+15551111019', '草稿买家')
+    other = _user('+15551111020', '他人')
+    deal = _deal()
+    product = _product(name='限库存菜')
+    _link(deal, product, stock=1)
+    client = app.test_client()
+
+    draft = client.post('/api/orders', headers=_headers(user), json={
+        'group_deal_id': deal.id,
+        'draft': True,
+        'items': [{'product_id': product.id, 'quantity': 1}],
+    })
+    assert draft.status_code == 201, draft.get_json()
+    draft_id = draft.get_json()['order']['id']
+    assert draft.get_json()['order']['status'] == OrderStatus.DRAFT.value
+    # Draft must not reduce available stock
+    assert _stock(deal, product) == 1
+
+    taken = client.post('/api/orders', headers=_headers(other), json={
+        'group_deal_id': deal.id,
+        'delivery_method': 'pickup',
+        'payment_method': 'cash',
+        'items': [{'product_id': product.id, 'quantity': 1}],
+    })
+    assert taken.status_code == 201, taken.get_json()
+    assert _stock(deal, product) == 0
+
+    blocked = client.post(f'/api/orders/{draft_id}/submit', headers=_headers(user), json={
+        'delivery_method': 'pickup',
+        'payment_method': 'cash',
+    })
+    assert blocked.status_code == 400, blocked.get_json()
+    assert '库存' in (blocked.get_json().get('error') or '')
+    assert Order.query.get(draft_id).status == OrderStatus.DRAFT.value
+
+
+def test_draft_submit_reserves_stock(app, db_session):
+    user = _user('+15551111021', '提交买家')
+    deal = _deal()
+    product = _product(name='提交占库存')
+    _link(deal, product, stock=2)
+    client = app.test_client()
+
+    draft = client.post('/api/orders', headers=_headers(user), json={
+        'group_deal_id': deal.id,
+        'draft': True,
+        'items': [{'product_id': product.id, 'quantity': 1}],
+    })
+    assert draft.status_code == 201, draft.get_json()
+    draft_id = draft.get_json()['order']['id']
+    assert _stock(deal, product) == 2
+
+    submitted = client.post(f'/api/orders/{draft_id}/submit', headers=_headers(user), json={
+        'delivery_method': 'pickup',
+        'payment_method': 'cash',
+    })
+    assert submitted.status_code == 200, submitted.get_json()
+    assert submitted.get_json()['order']['status'] == OrderStatus.SUBMITTED.value
+    assert _stock(deal, product) == 1
+
+
 def test_deal_stock_limit_is_cap_not_remaining(app, db_session):
     user = _user('+15551111009', '买家')
     admin = _admin()
